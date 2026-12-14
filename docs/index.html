@@ -1,0 +1,1563 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RankShift: from raw events to a ranked alert</title>
+<style>
+:root {
+  --bg: #0b0d11; --fg: #ececec; --text: #d6dbe0; --dim: #8f989f; --line: #2a3038; --grid: #1b2027;
+  --yellow: #F4D345; --blue: #58C4DD; --green: #83C167; --red: #FC6255; --teal: #5CD0B3; --maroon: #C55F73; --purple: #B48EDB;
+  --serif: "CMU Serif", "Latin Modern Roman", "Computer Modern Serif", Cambria, Georgia, "Times New Roman", serif;
+  --sans: "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
+  --mono: "Cascadia Code", Consolas, "SFMono-Regular", Menlo, monospace;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; overflow: hidden; color: var(--fg); font-family: var(--serif);
+  background: radial-gradient(ellipse at 55% 40%, #121720 0%, #0b0d11 60%, #07080a 100%); }
+#viewport { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; }
+#stage { position: relative; flex: none; width: 1600px; height: 900px; transform-origin: center center; }
+.scene { position: absolute; inset: 0; opacity: 0; visibility: hidden; transition: opacity .6s ease, visibility 0s linear .6s; }
+.scene.active { opacity: 1; visibility: visible; transition: opacity .6s ease, visibility 0s; }
+svg.viz { position: absolute; left: 0; top: 0; width: 1600px; height: 900px; overflow: visible; }
+.col { position: absolute; left: 80px; top: 50px; width: 490px; }
+.col > * { opacity: 0; transform: translateY(14px); transition: opacity .55s ease, transform .55s ease; }
+.scene.active .col > * { opacity: 1; transform: none; transition-delay: calc(var(--i, 0) * 70ms + 100ms); }
+.kicker { font-family: var(--sans); font-size: 13px; letter-spacing: .18em; text-transform: uppercase; color: var(--dim); }
+h2 { font-weight: 400; font-size: 40px; line-height: 1.08; margin: 10px 0 18px; }
+.lead { font-size: 19px; line-height: 1.45; color: var(--text); margin: 0 0 10px; }
+.small { font-family: var(--sans); font-size: 13.5px; line-height: 1.55; color: var(--dim); margin: 6px 0 0; }
+.eq { font-size: 27px; margin: 10px 0 6px; display: flex; align-items: center; flex-wrap: wrap; gap: .28em; color: #f2f2f2; }
+.eq.sm { font-size: 22px; }
+.m { font-style: italic; }
+.mono { font-family: var(--mono); font-size: .86em; color: #e3e6e9; }
+.frac { display: inline-flex; flex-direction: column; align-items: center; vertical-align: middle; line-height: 1.15; }
+.frac > span:first-child { border-bottom: 1.5px solid currentColor; padding: 0 .22em .06em; }
+.frac > span:last-child { padding: .06em .22em 0; }
+sub, sup { font-size: .6em; }
+.cp { color: var(--yellow); } .cq { color: var(--blue); } .cc { color: var(--green); } .cv { color: var(--teal); } .ca { color: var(--red); }
+.chip { display: inline-block; min-width: 1.3em; text-align: center; padding: 0 .3em; border-radius: 4px; font-style: italic; font-weight: 600; color: #0b0d11; }
+.chip.x { background: #F4D345; }
+.ctl { font-family: var(--sans); font-size: 14px; color: var(--dim); margin: 10px 0 2px; }
+.ctl label { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 4px; }
+.ctl output { color: var(--fg); font-size: 16px; font-variant-numeric: tabular-nums; }
+input[type=range] { -webkit-appearance: none; appearance: none; width: 100%; height: 4px; margin: 8px 0; background: var(--line); border-radius: 2px; outline: none; }
+input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 18px; height: 18px; border-radius: 50%; background: var(--yellow); box-shadow: 0 0 0 4px rgba(244,211,69,.15), 0 0 14px rgba(244,211,69,.6); cursor: pointer; }
+input[type=range]::-moz-range-thumb { width: 18px; height: 18px; border: none; border-radius: 50%; background: var(--yellow); cursor: pointer; }
+input[type=range].a::-webkit-slider-thumb { background: var(--red); box-shadow: 0 0 0 4px rgba(252,98,85,.15), 0 0 14px rgba(252,98,85,.6); }
+input[type=range].a::-moz-range-thumb { background: var(--red); }
+.btns { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0 2px; }
+.btn { font-family: var(--sans); font-size: 14px; color: var(--fg); background: transparent; border: 1px solid #3a414b; border-radius: 18px; padding: 7px 14px; cursor: pointer; transition: border-color .2s, color .2s, background .2s; }
+.btn:hover { border-color: var(--yellow); color: var(--yellow); }
+.btn.on { border-color: var(--purple); color: #e6d4f7; background: rgba(180,142,219,.14); }
+.btn.on.y { border-color: var(--yellow); color: var(--yellow); background: rgba(244,211,69,.1); }
+.readout { font-family: var(--sans); font-size: 15px; line-height: 1.7; color: #c7cdd2; font-variant-numeric: tabular-nums; margin-top: 8px; }
+.readout b { color: #fff; font-weight: 600; }
+.badge { display: inline-block; font-family: var(--sans); font-size: 14px; letter-spacing: .14em; text-transform: uppercase; padding: 6px 16px; border-radius: 16px; border: 1px solid #3a414b; color: var(--dim); transition: all .3s; }
+.badge.on { border-color: var(--red); color: #fff; background: rgba(252,98,85,.22); box-shadow: 0 0 18px rgba(252,98,85,.45); }
+.sql { font-family: var(--mono); font-size: 12.5px; line-height: 17.5px; background: rgba(15,18,23,.92); border: 1px solid #222831; border-radius: 8px; padding: 10px 14px; color: #d5dbe0; white-space: pre; overflow: auto; max-height: 360px; margin: 12px 0 4px; }
+.sql .kw { color: var(--blue); } .sql .pm { color: var(--yellow); } .sql .str { color: var(--green); } .sql .n { color: #c9a0dc; }
+svg text { font-family: var(--serif); fill: var(--fg); }
+.tick { font-family: var(--sans); font-size: 14px; fill: var(--dim); }
+.label { font-size: 21px; fill: #e3e6e9; }
+.note { font-style: italic; font-size: 18px; fill: #cfd5da; }
+.num { font-family: var(--sans); font-size: 15px; font-variant-numeric: tabular-nums; }
+.mono-s { font-family: var(--mono); font-size: 14px; }
+.gridline { stroke: var(--grid); stroke-width: 1; }
+.axis { stroke: #59616b; stroke-width: 1.2; }
+.total { stroke: #fff; stroke-width: 2; stroke-dasharray: 9 7; opacity: .85; }
+.sel { fill: none; stroke: #fff; stroke-width: 1.5; }
+.wcell, .dot { transition: fill .45s ease; }
+.hit { fill: transparent; cursor: pointer; }
+.drag { cursor: ew-resize; }
+.fade { transition: opacity .45s ease; }
+.titleblock { position: absolute; left: 130px; top: 220px; width: 800px; }
+.titleblock h1 { font-size: 124px; font-weight: 400; margin: 10px 0 8px; }
+.titleblock .sub { font-size: 38px; font-style: italic; line-height: 1.28; color: #d0d6db; margin: 0 0 50px; }
+.hint { font-family: var(--sans); font-size: 16px; color: var(--dim); }
+kbd { font-family: var(--sans); font-size: 14px; border: 1px solid #444b55; border-radius: 4px; padding: 1px 7px; color: var(--fg); }
+.stepbox { cursor: pointer; }
+.stepbox rect.box { transition: stroke .25s, fill .25s; }
+.stepbox:hover rect.box, .stepbox.flash rect.box { stroke: var(--yellow); fill: rgba(244,211,69,.07); }
+.ov { position: absolute; }
+table.tbl { border-collapse: collapse; font-family: var(--mono); font-size: 14.5px; color: #e8ebee; }
+table.tbl caption { caption-side: top; text-align: left; font-family: var(--sans); font-size: 12.5px; letter-spacing: .14em; text-transform: uppercase; color: var(--dim); padding-bottom: 6px; }
+table.tbl th { text-align: right; font-weight: 400; color: var(--dim); border-bottom: 1px solid #2b3038; padding: 4px 12px; }
+table.tbl td { text-align: right; padding: 4px 12px; border-bottom: 1px solid #181c22; white-space: nowrap; }
+table.tbl th:first-child, table.tbl td:first-child { text-align: left; }
+table.tbl tr.dimrow td { color: #6b737c; }
+table.tbl tr.sumrow td { border-top: 1px solid #4a525c; color: #fff; }
+table.tbl tr.flash td { animation: flash 1.3s ease; }
+table.tbl td.hl-cell { color: var(--yellow); }
+@keyframes flash { from { background: rgba(244,211,69,.22); } to { background: transparent; } }
+.deriv .dl { display: flex; align-items: center; justify-content: space-between; gap: 18px; font-size: 27px; margin: 2px 0; padding: 4px 10px; border-radius: 8px; opacity: 0; transform: translateY(10px); transition: opacity .5s ease, transform .5s ease, background .4s; }
+.deriv .dl.on { opacity: 1; transform: none; }
+.deriv .dl.focus { background: rgba(244,211,69,.07); }
+.deriv .dn { font-family: var(--sans); font-size: 14px; color: var(--dim); text-align: right; }
+.deriv .hl { border-radius: 6px; padding: 0 4px; transition: background .4s, box-shadow .4s; }
+.deriv .hl.on { background: rgba(244,211,69,.16); box-shadow: 0 0 0 1px rgba(244,211,69,.55); }
+.tnote { font-family: var(--sans); font-size: 15px; line-height: 1.7; color: #c7cdd2; margin-top: 10px; font-variant-numeric: tabular-nums; }
+.tnote b { color: #fff; font-weight: 600; }
+.rk { font-family: var(--sans); }
+.rk .zone { position: absolute; left: 0; font-size: 12.5px; letter-spacing: .14em; text-transform: uppercase; color: var(--dim); }
+.rk .row { position: absolute; left: 0; width: 880px; height: 48px; display: flex; align-items: center; gap: 16px; padding: 0 14px; border-radius: 10px; border: 1px solid #262c34; background: rgba(19,23,29,.9); font-size: 16px; font-variant-numeric: tabular-nums; transition: transform .7s cubic-bezier(.4,0,.2,1), opacity .5s ease, border-color .4s; }
+.rk .row.cut { opacity: .38; }
+.rk .row.lost { opacity: .5; border-style: dashed; }
+.rk .badge-r { width: 30px; height: 30px; border-radius: 50%; border: 1.5px solid var(--yellow); color: var(--yellow); display: flex; align-items: center; justify-content: center; font-weight: 600; transition: opacity .4s; }
+.rk .sw { width: 16px; height: 16px; border-radius: 4px; }
+.rk .nm { width: 110px; font-family: var(--serif); font-size: 19px; }
+.rk .v { width: 112px; text-align: right; color: #c7cdd2; }
+.rk .bar { flex: 1; height: 12px; background: #1a1f26; border-radius: 6px; overflow: hidden; }
+.rk .bar i { display: block; height: 100%; background: var(--green); border-radius: 6px; transition: width .6s ease; }
+.rk .tag { width: 130px; text-align: right; font-size: 13px; color: var(--dim); }
+.rk .cutline { position: absolute; left: -10px; width: 900px; border-top: 1.5px dashed rgba(244,211,69,.6); transition: transform .6s ease, opacity .4s; }
+.rk .cutline span { position: absolute; right: 0; top: -22px; font-size: 13px; color: var(--yellow); }
+#nav { position: absolute; z-index: 10; left: 0; right: 0; bottom: 18px; height: 40px; display: flex; align-items: center; justify-content: center; gap: 16px; font-family: var(--sans); font-size: 13px; color: var(--dim); }
+#nav .side { position: absolute; font-size: 12.5px; color: #6f777f; }
+#nav .left { left: 80px; } #nav .right { right: 80px; }
+#dots { display: flex; gap: 10px; }
+#dots button { width: 10px; height: 10px; padding: 0; border: none; border-radius: 50%; background: #39404a; cursor: pointer; transition: background .3s, box-shadow .3s; }
+#dots button.on { background: var(--yellow); box-shadow: 0 0 10px rgba(244,211,69,.8); }
+.arrow { background: none; border: 1px solid #3a414b; color: var(--fg); border-radius: 50%; width: 30px; height: 30px; cursor: pointer; font-size: 14px; }
+.arrow:hover { border-color: var(--yellow); color: var(--yellow); }
+.arrow:disabled { opacity: .3; cursor: default; }
+@media (prefers-reduced-motion: reduce) { .scene, .col > *, .wcell, .dot, .deriv .dl, .rk .row { transition: none !important; } }
+</style>
+</head>
+<body>
+<div id="viewport"><div id="stage">
+  <div id="nav">
+    <span class="side left">Example from Figure 1 of the RankShift paper</span>
+    <button class="arrow" id="prev" aria-label="Previous scene">&#8592;</button>
+    <div id="dots"></div>
+    <button class="arrow" id="next" aria-label="Next scene">&#8594;</button>
+    <span class="side right">&#8592; &#8594; to move · F for full screen</span>
+  </div>
+</div></div>
+<script type="text/plain" id="rankshift-sql">WITH counts AS MATERIALIZED (
+  SELECT role, w, cat, COUNT(*)::DOUBLE cnt
+  FROM events
+  GROUP BY role, w, cat
+),
+
+totals AS (
+  SELECT role, w, SUM(cnt) n
+  FROM counts
+  GROUP BY role, w
+),
+
+reference_counts AS (
+  SELECT cat, SUM(cnt) r
+  FROM counts
+  WHERE role = 'ref'
+  GROUP BY cat
+),
+
+reference_total AS (
+  SELECT SUM(r) r_total
+  FROM reference_counts
+),
+
+reference_q AS (
+  SELECT cat,
+    (r + $tau / $category_count)
+      / ((SELECT r_total FROM reference_total) + $tau) q
+  FROM reference_counts
+),
+
+observed AS MATERIALIZED (
+  SELECT c.role, c.w, c.cat, c.cnt / t.n p,
+    COALESCE(
+      q.q,
+      ($tau / $category_count)
+        / ((SELECT r_total FROM reference_total) + $tau)
+    ) q
+  FROM counts c
+  JOIN totals t USING (role, w)
+  LEFT JOIN reference_q q USING (cat)
+  WHERE c.role IN ('cal', 'test')
+),
+
+scored_raw AS MATERIALIZED (
+  SELECT role, w, GREATEST(SUM(p * p / q) - 1.0, 0.0) score
+  FROM observed
+  GROUP BY role, w
+),
+
+scored AS MATERIALIZED (
+  SELECT role, w, score,
+    ROUND(score, $score_key_decimals) score_key
+  FROM scored_raw
+),
+
+ranked AS (
+  SELECT w, cat, (p - q) * (p - q) / q cell,
+    ROW_NUMBER() OVER (
+      PARTITION BY w
+      ORDER BY (p - q) * (p - q) / q DESC, cat
+    ) driver_rank
+  FROM observed
+  WHERE role = 'test' AND p > q
+),
+
+top_drivers AS (
+  SELECT w, cat, cell, driver_rank
+  FROM ranked
+  WHERE driver_rank <= $top_k
+),
+
+calibration AS (
+  SELECT score_key calibration_score_key
+  FROM scored
+  WHERE role = 'cal'
+),
+
+test_scores AS (
+  SELECT w, score,
+    (1.0 + (SELECT COUNT(*) FROM calibration
+      WHERE calibration_score_key >= scored.score_key))
+      / ((SELECT COUNT(*) FROM calibration) + 1.0) p_value
+  FROM scored
+  WHERE role = 'test'
+)
+
+SELECT s.w, s.score, s.p_value,
+  s.p_value <= $alpha is_alert,
+  d.cat, d.cell, d.driver_rank
+FROM test_scores s
+LEFT JOIN top_drivers d USING (w)
+ORDER BY s.w, d.driver_rank;</script>
+<script>
+'use strict';
+(() => {
+  const NS = 'http://www.w3.org/2000/svg';
+  const stage = document.getElementById('stage');
+
+  // Example: the failed sign-in stream from Figure 1 of the paper. OTHER holds
+  // any source outside the four named ones; it has no normal history.
+  const NAMES = ['a', 'b', 'c', 'x', 'OTHER'];
+  const LABELS = ['source a', 'source b', 'source c', 'source x', 'OTHER'];
+  const COLORS = ['#8FA7B8', '#6C8799', '#4D6676', '#F4D345', '#B48EDB'];
+  // Lighter tints of COLORS for source names in text and tables.
+  const INK = ['#A9BDCB', '#8EA8BA', '#7893A5', '#F4D345', '#C3A3E3'];
+  const GREEN = '#83C167', MAROON = '#C55F73', RED = '#FC6255', BLUE = '#58C4DD', TEAL = '#5CD0B3', DIM = '#8f989f';
+  const ROLE_COLORS = { ref: BLUE, cal: TEAL, test: '#ECECEC' };
+  const TAU = 1;
+  const C = NAMES.length;
+  const HISTORY = [48000, 30000, 20000, 2000, 0];
+  const sum = values => values.reduce((total, value) => total + value, 0);
+  const R = sum(HISTORY);
+  const Q = HISTORY.map(r => (r + TAU / C) / (R + TAU));
+  const FLOOR = (TAU / C) / (R + TAU);
+  const X_PATH = [2, 2, 2, 3, 5, 9, 18, 27, 30, 22, 9, 3];
+  const SPLIT = [0.49, 0.31, 0.20];
+  const NEW_MINUTE = 8, NEW_EVENTS = 3;
+  function splitRemainder(total) {
+    const exact = SPLIT.map(weight => weight * total);
+    const counts = exact.map(Math.floor);
+    const left = total - sum(counts);
+    const order = exact.map((value, i) => [value - Math.floor(value), i]).sort((u, v) => v[0] - u[0] || u[1] - v[1]);
+    for (let j = 0; j < left; j++) counts[order[j][1]] += 1;
+    return counts;
+  }
+  const BASE = X_PATH.map(x => [...splitRemainder(100 - x), x, 0]);
+  const state = { minute: 8, alpha: 0.05, newSource: false, topK: 5, marker: null, mode: 'window', sel: 3, k: 0, m: 0 };
+  function testCounts(m, withNew = state.newSource) {
+    const counts = BASE[m].slice();
+    if (withNew && m === NEW_MINUTE) { counts[0] -= NEW_EVENTS; counts[4] += NEW_EVENTS; }
+    return counts;
+  }
+
+  // RankShift arithmetic, matching rankshift.py and sql/rankshift.sql.
+  const shares = counts => { const n = sum(counts); return counts.map(c => (n > 0 ? c / n : 0)); };
+  const cells = counts => (sum(counts) > 0 ? shares(counts).map((p, i) => (p - Q[i]) ** 2 / Q[i]) : Q.map(() => 0));
+  const denseScore = counts => sum(cells(counts));
+  function sparseScore(counts) {
+    let total = 0;
+    shares(counts).forEach((p, i) => { if (p > 0) total += p * p / Q[i]; });
+    return Math.max(total - 1, 0);
+  }
+  const scoreKey = value => Math.floor(value * 1e6 + 0.5) / 1e6;
+  function drivers(counts, k = 5) {
+    const p = shares(counts), c = cells(counts);
+    return NAMES.map((name, i) => ({ name, i, p: p[i], q: Q[i], cell: c[i] }))
+      .filter(d => d.p > d.q)
+      .sort((u, v) => v.cell - u.cell || u.i - v.i)
+      .slice(0, k);
+  }
+
+  // Calibration: 99 normal minutes of 100 sign-ins, drawn from the usual shares.
+  function mulberry32(seed) {
+    let a = seed >>> 0;
+    return () => {
+      a = (a + 0x6D2B79F5) >>> 0;
+      let t = a;
+      t = Math.imul(t ^ (t >>> 15), t | 1);
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+  const random = mulberry32(20261214);
+  const NORMAL_SHARES = HISTORY.map(r => r / R);
+  function sampleMinute(n) {
+    const counts = new Array(C).fill(0);
+    for (let e = 0; e < n; e++) {
+      const u = random();
+      let j = 0, edge = NORMAL_SHARES[0];
+      while (u >= edge && j < C - 1) { j += 1; edge += NORMAL_SHARES[j]; }
+      counts[j] += 1;
+    }
+    return counts;
+  }
+  const CAL_N = 99;
+  const CALIBRATION = Array.from({ length: CAL_N }, () => sampleMinute(100));
+  const CAL_SCORES = CALIBRATION.map(sparseScore);
+  const CAL_KEYS = CAL_SCORES.map(scoreKey);
+  const CAL_DESC = [...CAL_KEYS].sort((u, v) => v - u);
+  const minuteScore = m => sparseScore(testCounts(m));
+  function pValue(value) {
+    const key = scoreKey(value);
+    const k = CAL_KEYS.filter(t => t >= key).length;
+    return { k, p: (1 + k) / (CAL_N + 1) };
+  }
+  const isAlert = (value, alpha) => pValue(value).p <= alpha + 1e-12;
+  function cutoff(alpha) {
+    const allowed = Math.floor(alpha * (CAL_N + 1) + 1e-9) - 1;
+    return allowed < 0 ? Infinity : CAL_DESC[allowed];
+  }
+  const presentCount = counts => counts.filter(c => c > 0).length;
+
+  const pct = (value, digits = 1) => `${(100 * value).toFixed(digits)}%`;
+  const fmtInt = value => Math.round(value).toLocaleString('en-US');
+  const fmtCount = value => (value === 0 ? '0' : value >= 10 ? fmtInt(value) : value.toFixed(1));
+  const fmtScore = value => (value >= 100 ? fmtInt(value) : value >= 0.1 ? value.toFixed(2) : value >= 0.001 ? value.toFixed(4) : value > 0 ? value.toExponential(1) : '0');
+  const fmtNum = (value, digits) => (value !== 0 && Math.abs(value) < 0.5 * 10 ** -digits ? value.toExponential(2) : value.toFixed(digits));
+
+  // SQL text of the query, embedded from sql/rankshift.sql.
+  const SQL = document.getElementById('rankshift-sql').textContent.trim();
+  function cte(name) {
+    const head = name === 'counts' ? 'WITH counts AS' : `\n${name} AS`;
+    const start = SQL.indexOf(head);
+    if (start < 0) throw new Error(`Missing CTE ${name}`);
+    const from = name === 'counts' ? start : start + 1;
+    const close = SQL.indexOf('\n)', from);
+    return SQL.slice(from, SQL[close + 2] === ',' ? close + 3 : close + 2);
+  }
+  const FINAL_SELECT = SQL.slice(SQL.lastIndexOf('\nSELECT ') + 1);
+  const sqlText = names => (names ? names.map(cte).join('\n\n') : FINAL_SELECT);
+  const escapeHtml = text => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const TOKENS = /('[^']*')|(\$\w+)|\b(WITH|AS|MATERIALIZED|SELECT|FROM|WHERE|GROUP|BY|ORDER|LEFT|JOIN|USING|OVER|PARTITION|ROW_NUMBER|COUNT|SUM|COALESCE|GREATEST|ROUND|AND|IN|DESC|DOUBLE)\b|(\b\d+(?:\.\d+)?\b)/g;
+  const highlight = text => escapeHtml(text).replace(TOKENS, (match, str, param, keyword, number) => (
+    str ? `<span class="str">${str}</span>` : param ? `<span class="pm">${param}</span>` : keyword ? `<span class="kw">${keyword}</span>` : `<span class="n">${number}</span>`
+  ));
+  const sqlBlock = names => `<pre class="sql">${highlight(sqlText(names))}</pre>`;
+
+  // DOM helpers.
+  function svg(tag, attrs = {}, parent) {
+    const node = document.createElementNS(NS, tag);
+    for (const [key, value] of Object.entries(attrs)) {
+      if (key === 'text') node.textContent = value;
+      else if (key === 'fill' && tag === 'text') node.style.fill = value;
+      else node.setAttribute(key, value);
+    }
+    if (parent) parent.appendChild(node);
+    return node;
+  }
+  function html(tag, attrs = {}, parent) {
+    const node = document.createElement(tag);
+    for (const [key, value] of Object.entries(attrs)) {
+      if (key === 'html') node.innerHTML = value; else if (key === 'text') node.textContent = value; else node.setAttribute(key, value);
+    }
+    if (parent) parent.appendChild(node);
+    return node;
+  }
+
+  // Attribute tweening.
+  const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const ease = t => (t < 0.5 ? 4 * t * t * t : 1 - (-2 * t + 2) ** 3 / 2);
+  const jobs = new Map();
+  let running = false;
+  function currentValue(node, key) {
+    if (node.__v && key in node.__v) return node.__v[key];
+    const value = parseFloat(node.getAttribute(key));
+    return Number.isFinite(value) ? value : 0;
+  }
+  function put(node, values) {
+    node.__v = node.__v || {};
+    const pending = jobs.get(node);
+    for (const [key, value] of Object.entries(values)) {
+      node.__v[key] = value;
+      node.setAttribute(key, value);
+      if (pending) delete pending[key];
+    }
+  }
+  function animate(node, values, duration = 700, delay = 0) {
+    if (reduceMotion) { put(node, values); return; }
+    node.__v = node.__v || {};
+    let pending = jobs.get(node);
+    if (!pending) { pending = {}; jobs.set(node, pending); }
+    const start = performance.now() + delay;
+    for (const [key, value] of Object.entries(values)) pending[key] = { from: currentValue(node, key), to: value, start, duration };
+    if (!running) { running = true; requestAnimationFrame(frame); }
+  }
+  function frame(now) {
+    for (const [node, pending] of jobs) {
+      for (const [key, job] of Object.entries(pending)) {
+        const t = Math.min(1, Math.max(0, (now - job.start) / job.duration));
+        const value = job.from + (job.to - job.from) * ease(t);
+        node.__v[key] = value;
+        node.setAttribute(key, value);
+        if (t >= 1) delete pending[key];
+      }
+      if (!Object.keys(pending).length) jobs.delete(node);
+    }
+    if (jobs.size) requestAnimationFrame(frame); else running = false;
+  }
+  function tweenValue(duration, update) {
+    const start = performance.now();
+    function step(now) {
+      const t = reduceMotion ? 1 : Math.min(1, (now - start) / duration);
+      update(ease(t));
+      if (t < 1) requestAnimationFrame(step);
+    }
+    requestAnimationFrame(step);
+  }
+  function fly(parent, from, to, color, radius, duration, delay, onArrive, timers) {
+    if (reduceMotion) { timers.push(setTimeout(onArrive, 0)); return; }
+    timers.push(setTimeout(() => {
+      const dot = svg('circle', { cx: 0, cy: 0, r: radius, fill: color }, parent);
+      dot.style.transform = `translate(${from[0]}px, ${from[1]}px)`;
+      void dot.getBoundingClientRect();
+      dot.style.transition = `transform ${duration}ms cubic-bezier(.4,0,.2,1)`;
+      dot.style.transform = `translate(${to[0]}px, ${to[1]}px)`;
+      timers.push(setTimeout(() => { dot.remove(); onArrive(); }, duration));
+    }, delay));
+  }
+  function drawLine(path, delay, timers) {
+    const length = path.getTotalLength();
+    path.style.transition = 'none';
+    path.style.strokeDasharray = `${length}`;
+    path.style.strokeDashoffset = `${length}`;
+    void path.getBoundingClientRect();
+    if (reduceMotion) { path.style.strokeDashoffset = '0'; return; }
+    timers.push(setTimeout(() => {
+      path.style.transition = 'stroke-dashoffset .7s ease';
+      path.style.strokeDashoffset = '0';
+    }, delay));
+  }
+
+  // Scenes and shared state.
+  const scenes = [];
+  const sceneIndex = {};
+  let active = -1;
+  function setState(patch) {
+    Object.assign(state, patch);
+    if (active >= 0) scenes[active].update(patch);
+  }
+  function makeScene(kicker, title, body, key) {
+    const el = html('section', { class: 'scene' }, stage);
+    const viz = svg('svg', { class: 'viz', viewBox: '0 0 1600 900' }, el);
+    const col = html('div', { class: 'col', html: `<div class="kicker">${kicker}</div><h2>${title}</h2>${body}` }, el);
+    [...col.children].forEach((child, i) => child.style.setProperty('--i', i));
+    const scene = { el, viz, col, timers: [], enter() {}, update() {}, leave() {} };
+    scene.clear = () => { scene.timers.forEach(clearTimeout); scene.timers = []; };
+    if (key) sceneIndex[key] = scenes.length;
+    scenes.push(scene);
+    return scene;
+  }
+  const out = (scene, name) => scene.col.querySelector(`[data-out="${name}"]`);
+  const minuteControl = () => `<div class="ctl"><label><span>Test minute</span><output data-out="minute"></output></label><input type="range" min="0" max="11" step="1" data-in="minute" aria-label="Test minute"></div>`;
+  function bindMinute(scene) {
+    const input = scene.col.querySelector('[data-in="minute"]');
+    input.addEventListener('input', () => setState({ minute: Number(input.value), marker: null }));
+    return () => { input.value = state.minute; out(scene, 'minute').textContent = `${state.minute}`; };
+  }
+  const alphaControl = () => `<div class="ctl"><label><span>Alert level <span class="m ca">α</span></span><output data-out="alpha"></output></label><input class="a" type="range" min="0.01" max="0.2" step="0.01" data-in="alpha" aria-label="Alert level"></div>`;
+  function bindAlpha(scene) {
+    const input = scene.col.querySelector('[data-in="alpha"]');
+    input.addEventListener('input', () => setState({ alpha: Number(input.value) }));
+    return () => { input.value = state.alpha; out(scene, 'alpha').textContent = state.alpha.toFixed(2); };
+  }
+  const newSourceButton = () => `<button class="btn" data-act="new">+ 3 sign-ins from a new source in minute 8</button>`;
+  function bindNew(scene) {
+    const button = scene.col.querySelector('[data-act="new"]');
+    button.addEventListener('click', () => setState({ newSource: !state.newSource, minute: state.newSource ? state.minute : NEW_MINUTE, marker: null }));
+    return () => button.classList.toggle('on', state.newSource);
+  }
+  function waffle(parent, x, y, cell, gap) {
+    const group = svg('g', {}, parent);
+    const squares = Array.from({ length: 100 }, (_, i) => {
+      const square = svg('rect', { x: x + (i % 10) * (cell + gap), y: y + Math.floor(i / 10) * (cell + gap), width: cell, height: cell, rx: 3, class: 'wcell' }, group);
+      square.style.transitionDelay = `${i * 6}ms`;
+      square.style.fill = '#262b33';
+      return square;
+    });
+    return {
+      show(counts) {
+        let i = 0;
+        for (const j of [3, 4, 0, 1, 2]) for (let n = 0; n < counts[j]; n++) squares[i++].style.fill = COLORS[j];
+        while (i < 100) squares[i++].style.fill = '#262b33';
+      },
+    };
+  }
+  function shuffled(list, seed) {
+    const rng = mulberry32(seed);
+    const items = list.slice();
+    for (let i = items.length - 1; i > 0; i--) {
+      const j = Math.floor(rng() * (i + 1));
+      [items[i], items[j]] = [items[j], items[i]];
+    }
+    return items;
+  }
+  const expand = counts => counts.flatMap((count, i) => new Array(count).fill(i));
+
+  // ---------- Title ----------
+  (() => {
+    const el = html('section', { class: 'scene' }, stage);
+    const viz = svg('svg', { class: 'viz', viewBox: '0 0 1600 900' }, el);
+    html('div', { class: 'titleblock', html: '<div class="kicker">An interactive explainer</div><h1>RankShift</h1><p class="sub">From raw events to a ranked alert,<br>in one SQL query</p><p class="hint">Press <kbd>&#8594;</kbd> or use the arrows below to begin.</p>' }, el);
+    const grid = waffle(viz, 1030, 230, 34, 5);
+    const caption = svg('text', { x: 1030, y: 660, class: 'note' }, viz);
+    let timer = null, showing = 0;
+    const show = m => { grid.show(BASE[m]); caption.textContent = `Minute ${m}: ${BASE[m][3]} of 100 failed sign-ins come from source x`; };
+    sceneIndex.title = scenes.length;
+    scenes.push({
+      el, viz, col: null, timers: [], clear() {},
+      enter() { showing = 0; show(0); clearInterval(timer); timer = setInterval(() => { showing = showing === 0 ? 8 : 0; show(showing); }, 2600); },
+      update() {},
+      leave() { clearInterval(timer); },
+    });
+  })();
+
+  // ---------- The problem ----------
+  (() => {
+    const scene = makeScene('The problem', 'Same load,<br>different mix', `
+      <p class="lead">Every minute has exactly 100 failed sign-ins. A monitor of total volume sees a flat line.</p>
+      <p class="lead">The mix changes. Source <span class="chip x">x</span> grows from 2% to 30% of the sign-ins, then falls back.</p>
+      ${minuteControl()}
+      <div class="btns"><button class="btn" data-act="play">&#9654; Play the 12 minutes</button></div>
+      <div class="readout" data-out="counts"></div>`, 'problem');
+    const g = scene.viz;
+    const X0 = 650, P = 46, BW = 32, Y0 = 690, PX = 4;
+    for (const v of [0, 50, 100]) {
+      svg('line', { x1: X0 - 14, x2: X0 + 12 * P - 8, y1: Y0 - v * PX, y2: Y0 - v * PX, class: 'gridline' }, g);
+      svg('text', { x: X0 - 24, y: Y0 - v * PX + 5, 'text-anchor': 'end', class: 'tick', text: v }, g);
+    }
+    svg('text', { x: X0 - 70, y: Y0 - 200, 'text-anchor': 'middle', class: 'tick', transform: `rotate(-90 ${X0 - 70} ${Y0 - 200})`, text: 'failed sign-ins per minute' }, g);
+    const bars = BASE.map((counts, m) => {
+      const group = svg('g', {}, g);
+      const outline = svg('rect', { x: X0 + m * P - 5, y: Y0 - 100 * PX - 6, width: BW + 10, height: 100 * PX + 12, rx: 5, class: 'sel', opacity: 0 }, group);
+      const segments = [0, 1, 2, 3].map(j => svg('rect', { x: X0 + m * P, y: Y0, width: BW, height: 0, fill: COLORS[j] }, group));
+      svg('text', { x: X0 + m * P + BW / 2, y: Y0 + 26, 'text-anchor': 'middle', class: 'tick', text: m }, group);
+      const hit = svg('rect', { x: X0 + m * P - 7, y: Y0 - 100 * PX - 10, width: BW + 14, height: 100 * PX + 50, class: 'hit' }, group);
+      hit.addEventListener('click', () => setState({ minute: m, marker: null }));
+      return { outline, segments };
+    });
+    svg('text', { x: X0 + 6 * P - 7, y: Y0 + 56, 'text-anchor': 'middle', class: 'tick', text: 'minute' }, g);
+    svg('line', { x1: X0 - 14, x2: X0 + 12 * P - 8, y1: Y0 - 100 * PX, y2: Y0 - 100 * PX, class: 'total' }, g);
+    svg('text', { x: X0 + 12 * P - 8, y: Y0 - 100 * PX - 18, 'text-anchor': 'end', class: 'note', text: 'total volume: 100 every minute' }, g);
+    const grid = waffle(g, 1262, 290, 24, 3);
+    const heading = svg('text', { x: 1262, y: 268, class: 'label' }, g);
+    const legend = [0, 1, 2, 3].map(j => {
+      const lx = 1262 + j * 68;
+      svg('rect', { x: lx, y: 590, width: 14, height: 14, rx: 3, fill: COLORS[j] }, g);
+      return svg('text', { x: lx + 20, y: 602, class: 'tick' }, g);
+    });
+    svg('text', { x: 1262, y: 638, class: 'tick', text: 'one square = one failed sign-in' }, g);
+    const syncMinute = bindMinute(scene);
+    const playButton = scene.col.querySelector('[data-act="play"]');
+    let player = null;
+    const stop = () => { clearInterval(player); player = null; playButton.classList.remove('on', 'y'); };
+    playButton.addEventListener('click', () => {
+      if (player) { stop(); return; }
+      let m = 0;
+      setState({ minute: 0, marker: null });
+      playButton.classList.add('on', 'y');
+      player = setInterval(() => { m += 1; if (m > 11) { stop(); return; } setState({ minute: m, marker: null }); }, 750);
+    });
+    scene.enter = () => {
+      bars.forEach((bar, m) => {
+        let top = Y0;
+        [0, 1, 2, 3].forEach(j => {
+          const count = BASE[m][j];
+          top -= count * PX;
+          put(bar.segments[j], { y: Y0, height: 0 });
+          animate(bar.segments[j], { y: top, height: count * PX }, 800, 60 * m);
+        });
+      });
+      scene.update();
+    };
+    scene.update = () => {
+      const m = state.minute, counts = BASE[m];
+      bars.forEach((bar, i) => bar.outline.setAttribute('opacity', i === m ? 1 : 0));
+      grid.show(counts);
+      heading.textContent = `Minute ${m}`;
+      legend.forEach((text, j) => { text.textContent = `${NAMES[j]} ${counts[j]}`; });
+      out(scene, 'counts').innerHTML = `Minute ${m}: <b>${counts[3]} of 100</b> sign-ins come from source x.`;
+      syncMinute();
+    };
+    scene.leave = stop;
+  })();
+
+  // ---------- Overview ----------
+  const STEPS = [
+    { key: 'step1', title: 'Count events once', ctes: 'counts · totals',
+      preview: () => { const c = testCounts(state.minute); return `${c.map((v, i) => (v ? `${NAMES[i]} ${v}` : '')).filter(Boolean).join(' · ')} · n = ${sum(c)}`; } },
+    { key: 'step2', title: 'Usual shares from normal history', ctes: 'reference_counts · reference_total · reference_q',
+      preview: () => `q: ${[0, 1, 2, 3].map(i => `${NAMES[i]} ${pct(Q[i])}`).join(' · ')}` },
+    { key: 'step3', title: 'Current shares next to usual shares', ctes: 'observed',
+      preview: () => { const p = shares(testCounts(state.minute)); return `x: p ${pct(p[3])} next to q ${pct(Q[3])}`; } },
+    { key: 'step4', title: 'Score each window', ctes: 'scored_raw · scored',
+      preview: () => `X = ${fmtScore(minuteScore(state.minute))}` },
+    { key: 'step5', title: 'Rank the sources that gained share', ctes: 'ranked · top_drivers',
+      preview: () => { const X = minuteScore(state.minute); const d = drivers(testCounts(state.minute), 2); return d.length ? d.map((r, i) => `${i + 1}. ${r.name} (${pct(r.cell / X, 0)} of X)`).join(' · ') : 'no source gained share'; } },
+    { key: 'step6', title: 'Rank the score among normal windows', ctes: 'calibration · test_scores',
+      preview: () => `p-value ${pValue(minuteScore(state.minute)).p.toFixed(2)} among ${CAL_N} normal minutes` },
+    { key: 'step7', title: 'Return one row per window', ctes: 'final SELECT',
+      preview: () => `${isAlert(minuteScore(state.minute), state.alpha) ? 'alert' : 'no alert'} at α = ${state.alpha.toFixed(2)}` },
+  ];
+  (() => {
+    const scene = makeScene('Overview', 'Seven steps,<br>one SQL query', `
+      <p class="lead">RankShift is one SQL query. Its input is an <span class="mono">events</span> table with one row per sign-in: a role, a window <span class="mono">w</span>, and a source <span class="mono">cat</span>.</p>
+      <p class="lead"><b style="color:${BLUE}">ref</b> rows are normal history; they give each source its usual share. <b style="color:${TEAL}">cal</b> rows are 99 other normal minutes; their scores show how high a normal minute can score and set the alert threshold. <b>test</b> rows are the minutes RankShift checks.</p>
+      <p class="small">Click a step to watch it run on the example, or press &#8594; to go through the steps in order. The previews show test minute <span data-out="minute"></span>.</p>`, 'overview');
+    const g = scene.viz;
+    const BX = 640, BWD = 860, TOP = 186, PITCH = 76, BH = 62;
+    svg('rect', { x: BX, y: 68, width: BWD, height: 92, rx: 10, fill: '#11151b', stroke: '#2f353e', 'stroke-width': 1.5 }, g);
+    svg('text', { x: BX + 24, y: 102, class: 'label', text: 'events (role, w, cat)' }, g);
+    svg('text', { x: BX + BWD - 24, y: 102, 'text-anchor': 'end', class: 'tick', text: 'input · one row per failed sign-in' }, g);
+    const legend = [['ref', BLUE, 'normal history · 100,000 rows'], ['cal', TEAL, '99 normal minutes · 9,900 rows'], ['test', '#ECECEC', '12 minutes · 1,200 rows']].map(([role, color, text]) => ({
+      dot: svg('circle', { cy: 133, r: 6, fill: color }, g),
+      role: svg('text', { y: 138, class: 'num', fill: color, text: role }, g),
+      text: svg('text', { y: 138, class: 'tick', text }, g),
+    }));
+    function layoutLegend() {
+      let x = BX + 24;
+      legend.forEach(item => {
+        item.dot.setAttribute('cx', x + 6);
+        item.role.setAttribute('x', x + 18);
+        const textX = x + 26 + item.role.getComputedTextLength();
+        item.text.setAttribute('x', textX);
+        x = textX + item.text.getComputedTextLength() + 24;
+      });
+    }
+    const boxes = STEPS.map((step, s) => {
+      const y = TOP + s * PITCH;
+      const group = svg('g', { class: 'stepbox fade' }, g);
+      svg('rect', { class: 'box', x: BX, y, width: BWD, height: BH, rx: 10, fill: '#13171d', stroke: '#2f353e', 'stroke-width': 1.5 }, group);
+      svg('circle', { cx: BX + 36, cy: y + BH / 2, r: 17, fill: 'none', stroke: '#F4D345', 'stroke-width': 1.5 }, group);
+      svg('text', { x: BX + 36, y: y + BH / 2 + 6, 'text-anchor': 'middle', class: 'num', fill: '#F4D345', text: s + 1 }, group);
+      svg('text', { x: BX + 70, y: y + 27, class: 'label', text: step.title }, group);
+      svg('text', { x: BX + 70, y: y + 50, class: 'mono-s', fill: DIM, text: step.ctes }, group);
+      const preview = svg('text', { x: BX + BWD - 20, y: y + 38, 'text-anchor': 'end', class: 'num', fill: '#c7cdd2' }, group);
+      group.addEventListener('click', () => go(sceneIndex[step.key]));
+      return { group, preview };
+    });
+    for (let s = 0; s <= STEPS.length; s++) {
+      const y = s === 0 ? 160 : TOP + (s - 1) * PITCH + BH;
+      svg('line', { x1: BX + 36, x2: BX + 36, y1: y + 3, y2: y + (s === 0 ? TOP - 160 : PITCH - BH) - 3, stroke: '#3a414b', 'stroke-width': 1.5 }, g);
+    }
+    const outY = TOP + STEPS.length * PITCH;
+    svg('rect', { x: BX, y: outY, width: BWD, height: 62, rx: 10, fill: '#11151b', stroke: '#2f353e', 'stroke-width': 1.5 }, g);
+    svg('text', { x: BX + 24, y: outY + 27, class: 'label', text: 'Result' }, g);
+    svg('text', { x: BX + 24, y: outY + 50, class: 'mono-s', fill: DIM, text: 'one row per test window and ranked source: w, score, p_value, is_alert, cat, cell, driver_rank' }, g);
+    const pulse = svg('circle', { cx: BX + 36, cy: 114, r: 6, fill: '#F4D345', opacity: 0 }, g);
+    const PULSE_FROM = 114, PULSE_TO = outY + 31;
+    // The pulse position drives the box highlights, so they stay in step with the easing.
+    const flashAt = y => boxes.forEach((box, s) => box.group.classList.toggle('flash', y >= TOP + s * PITCH - 6 && y <= TOP + s * PITCH + BH + 6));
+    scene.enter = () => {
+      scene.clear();
+      layoutLegend();
+      const token = {};
+      scene.token = token;
+      boxes.forEach((box, s) => { box.group.style.opacity = 0; scene.timers.push(setTimeout(() => { box.group.style.opacity = 1; }, 120 + s * 90)); });
+      put(pulse, { cy: PULSE_FROM, opacity: 1 });
+      flashAt(PULSE_FROM);
+      scene.timers.push(setTimeout(() => tweenValue(2600, t => {
+        if (scene.token !== token) return;
+        const y = PULSE_FROM + (PULSE_TO - PULSE_FROM) * t;
+        put(pulse, { cy: y });
+        flashAt(y);
+        if (t >= 1) animate(pulse, { opacity: 0 }, 400);
+      }), 900));
+      scene.update();
+    };
+    scene.leave = () => { scene.token = null; flashAt(-1); put(pulse, { opacity: 0 }); };
+    scene.update = () => {
+      boxes.forEach((box, s) => { box.preview.textContent = STEPS[s].preview(); });
+      out(scene, 'minute').textContent = `${state.minute}${state.newSource && state.minute === NEW_MINUTE ? ' with the new source' : ''}`;
+    };
+  })();
+
+  // ---------- Step 1 · count events once ----------
+  (() => {
+    const scene = makeScene('Step 1 of 7 · counts, totals', 'Count events once', `
+      <p class="lead">The input is an <span class="mono">events</span> table with one row per failed sign-in: a role, a window <span class="mono">w</span>, and a source <span class="mono">cat</span>. The query reads the table once and counts the rows for each role, window, and source.</p>
+      <p class="small">The role says what a row is for. <b style="color:${BLUE}">ref</b> rows are normal history; step 2 turns their counts into each source's usual share. <b style="color:${TEAL}">cal</b> rows are 99 other normal minutes; their scores set the alert threshold in step 6. <b style="color:#ECECEC">test</b> rows are the minutes being checked.</p>
+      ${sqlBlock(['counts', 'totals'])}
+      <div class="btns"><button class="btn" data-act="replay">&#8635; Replay the scan</button></div>
+      <div class="readout" data-out="rows"></div>`, 'step1');
+    const g = scene.viz;
+    const LX = 640, LY = 140, LW = 250, LH = 640, RH = 22, ROW0 = LY + 52, SCAN_MAX = LY + LH - 64;
+    const defs = svg('defs', {}, g);
+    const clip = svg('clipPath', { id: 'clip-events' }, defs);
+    svg('rect', { x: LX, y: LY + 30, width: LW, height: LH - 30 }, clip);
+    svg('text', { x: LX, y: LY - 16, class: 'label', text: 'events' }, g);
+    svg('rect', { x: LX, y: LY, width: LW, height: LH, rx: 8, fill: '#0f1217', stroke: '#222831' }, g);
+    [['role', 14], ['w', 104], ['cat', 160]].forEach(([text, dx]) => svg('text', { x: LX + dx, y: LY + 22, class: 'tick', text }, g));
+    const scanBar = svg('g', {}, g);
+    svg('rect', { x: LX + 1, y: -15, width: LW - 2, height: RH, fill: 'rgba(244,211,69,.12)', stroke: 'rgba(244,211,69,.55)' }, scanBar);
+    svg('text', { x: LX + LW + 10, y: 1, class: 'tick', fill: '#F4D345', text: 'scan' }, scanBar);
+    scanBar.style.transition = 'transform 80ms linear';
+    const rowsG = svg('g', {}, svg('g', { 'clip-path': 'url(#clip-events)' }, g));
+    rowsG.style.transition = 'transform 80ms linear';
+    // The scan bar moves down to SCAN_MAX; after that the table scrolls under it.
+    const scanY = i => Math.min(ROW0 + i * RH, SCAN_MAX);
+    const scrollTo = i => {
+      rowsG.style.transform = `translate(0px, ${scanY(i) - (ROW0 + i * RH)}px)`;
+      scanBar.style.transform = `translate(0px, ${scanY(i)}px)`;
+    };
+    const BX = j => 960 + j * 106, BW = 68;
+    const REF_BASE = 318, REF_UNIT = 1000, CAL_BASE = 540, CAL_X0 = 960, CAL_STEP = (1494 - 960) / CAL_N, TEST_BASE = 762, TEST_UNIT = 1;
+    // Unit charts: each dot that flies from the scan stays in its source's column.
+    const DOT_COLS = 5, DOT_PITCH = 12, DOT_R = 4.5;
+    const slot = (j, k, base) => [BX(j) + BW / 2 + ((k % DOT_COLS) - (DOT_COLS - 1) / 2) * DOT_PITCH, base - DOT_PITCH / 2 - Math.floor(k / DOT_COLS) * DOT_PITCH];
+    const sections = [
+      [140, 'ref · normal history', 'gives each source its usual share (step 2)', '1 dot = 1,000 events'],
+      [398, 'cal · 99 normal minutes', 'their scores set the alert threshold (step 6)', '1 column = 1 minute of 100 events'],
+      [582, '', 'the minute being checked (steps 3–7)', '1 dot = 1 event'],
+    ];
+    const titles = sections.map(([y, title, purpose, caption]) => {
+      const text = svg('text', { x: 960, y, class: 'label', text: title }, g);
+      svg('text', { x: 960, y: y + 24, class: 'tick', text: purpose }, g);
+      svg('text', { x: 1494, y, 'text-anchor': 'end', class: 'tick', text: caption }, g);
+      return text;
+    });
+    const totals = [[164, 'n = 100,000'], [422, 'n = 100 in every minute'], [606, '']].map(([y, text]) => svg('text', { x: 1494, y, 'text-anchor': 'end', class: 'num fade', fill: '#5CD0B3', opacity: 0, text }, g));
+    function binSet(base) {
+      return NAMES.map((name, j) => ({
+        count: svg('text', { x: BX(j) + BW / 2, y: base - 8, 'text-anchor': 'middle', class: 'num' }, g),
+        name: svg('text', { x: BX(j) + BW / 2, y: base + 22, 'text-anchor': 'middle', class: 'tick', text: name }, g),
+      }));
+    }
+    const refBins = binSet(REF_BASE), testBins = binSet(TEST_BASE);
+    const refDots = svg('g', {}, g), testDots = svg('g', {}, g);
+    svg('line', { x1: 950, x2: 1494, y1: REF_BASE, y2: REF_BASE, class: 'axis' }, g);
+    svg('line', { x1: 950, x2: 1494, y1: TEST_BASE, y2: TEST_BASE, class: 'axis' }, g);
+    svg('line', { x1: 950, x2: 1494, y1: CAL_BASE, y2: CAL_BASE, class: 'axis' }, g);
+    const calCols = CALIBRATION.map((counts, w) => {
+      const group = svg('g', { opacity: 0 }, g);
+      let top = CAL_BASE;
+      [0, 1, 2, 3].forEach(j => {
+        top -= counts[j];
+        svg('rect', { x: CAL_X0 + w * CAL_STEP, y: top, width: CAL_STEP * 0.74, height: counts[j], fill: COLORS[j] }, group);
+      });
+      return group;
+    });
+    const dots = svg('g', {}, g);
+    const shown = { ref: new Array(C).fill(0), test: new Array(C).fill(0) };
+    function drawBins(bins, values, base, unit, format) {
+      bins.forEach((bin, j) => {
+        put(bin.count, { y: base - Math.ceil(values[j] / unit / DOT_COLS) * DOT_PITCH - 8 });
+        bin.count.textContent = format(values[j]);
+      });
+    }
+    function rowsText() {
+      const test = testCounts(state.minute);
+      const calRows = sum(CALIBRATION.map(presentCount));
+      const testRows = sum(BASE.map((_, m) => presentCount(testCounts(m))));
+      const refRows = presentCount(HISTORY);
+      return `<b>111,100</b> event rows → <b>${refRows + calRows + testRows}</b> count rows: ${refRows} ref, ${calRows} cal, ${testRows} test.<br>`
+        + `A count row is (role, w, cat, cnt), for example (test, ${state.minute}, x, ${test[3]}).<br>`
+        + `<span class="mono">totals</span> adds each window's counts: (test, ${state.minute}, n = ${sum(test)}).`;
+    }
+    function run() {
+      scene.clear();
+      dots.textContent = '';
+      refDots.textContent = ''; testDots.textContent = '';
+      shown.ref.fill(0); shown.test.fill(0);
+      drawBins(refBins, shown.ref, REF_BASE, REF_UNIT, fmtInt);
+      drawBins(testBins, shown.test, TEST_BASE, TEST_UNIT, String);
+      calCols.forEach(col => col.setAttribute('opacity', 0));
+      totals.forEach(text => text.setAttribute('opacity', 0));
+      out(scene, 'rows').innerHTML = '';
+      const m = state.minute;
+      titles[2].textContent = `test · minute ${m}`;
+      totals[2].textContent = `n = ${sum(testCounts(m))}`;
+      const testList = shuffled(expand(testCounts(m)), 11 + m);
+      const refList = shuffled(expand(HISTORY.map(r => r / 1000)), 23);
+      rowsG.textContent = '';
+      const rows = [
+        { sep: `test · minute ${m} · every row` },
+        ...testList.map(cat => ({ role: 'test', w: String(m), cat })),
+        { sep: 'ref · 1 row shown per 1,000' },
+        ...refList.map(cat => ({ role: 'ref', w: '0', cat })),
+        { sep: 'cal · 1 row shown per 100' },
+        ...CALIBRATION.map((counts, w) => ({ role: 'cal', w: String(101 + w), cat: shuffled(expand(counts), 500 + w)[0] })),
+        { sep: 'end of events' },
+      ];
+      rows.forEach((row, i) => {
+        const y = ROW0 + i * RH;
+        if (row.sep) { svg('text', { x: LX + 14, y, class: 'tick', fill: '#7a838c', 'font-style': 'italic', text: row.sep }, rowsG); return; }
+        svg('text', { x: LX + 14, y, class: 'mono-s', fill: ROLE_COLORS[row.role], text: row.role }, rowsG);
+        svg('text', { x: LX + 104, y, class: 'mono-s', fill: '#c7cdd2', text: row.w }, rowsG);
+        svg('text', { x: LX + 160, y, class: 'mono-s', fill: INK[row.cat], text: NAMES[row.cat] }, rowsG);
+      });
+      const TEST0 = 1, REF0 = TEST0 + testList.length + 1, CAL0 = REF0 + refList.length + 1, END = rows.length - 1;
+      const origin = i => [LX + LW + 4, scanY(i) - 4];
+      scrollTo(0);
+      let t = 400;
+      const placed = { ref: new Array(C).fill(0), test: new Array(C).fill(0) };
+      const land = (role, cat, k, base, unit, bins, format, layer) => () => {
+        const [cx, cy] = slot(cat, k, base);
+        svg('circle', { cx, cy, r: DOT_R, fill: COLORS[cat] }, layer);
+        shown[role][cat] += unit;
+        drawBins(bins, shown[role], base, unit, format);
+      };
+      testList.forEach((cat, i) => {
+        const delay = t + i * 24, k = placed.test[cat]++;
+        scene.timers.push(setTimeout(() => scrollTo(TEST0 + i), delay));
+        fly(dots, origin(TEST0 + i), slot(cat, k, TEST_BASE), COLORS[cat], DOT_R, 640, delay, land('test', cat, k, TEST_BASE, TEST_UNIT, testBins, String, testDots), scene.timers);
+      });
+      t += testList.length * 24 + 700;
+      refList.forEach((cat, i) => {
+        const delay = t + i * 18, k = placed.ref[cat]++;
+        scene.timers.push(setTimeout(() => scrollTo(REF0 + i), delay));
+        fly(dots, origin(REF0 + i), slot(cat, k, REF_BASE), COLORS[cat], DOT_R, 640, delay, land('ref', cat, k, REF_BASE, REF_UNIT, refBins, fmtInt, refDots), scene.timers);
+      });
+      t += refList.length * 18 + 700;
+      calCols.forEach((col, w) => scene.timers.push(setTimeout(() => {
+        scrollTo(CAL0 + w);
+        col.setAttribute('opacity', 1);
+      }, t + w * 14)));
+      t += CAL_N * 14 + 300;
+      scene.timers.push(setTimeout(() => {
+        scrollTo(END);
+        totals.forEach(text => text.setAttribute('opacity', 1));
+        out(scene, 'rows').innerHTML = rowsText();
+      }, t));
+    }
+    scene.col.querySelector('[data-act="replay"]').addEventListener('click', run);
+    scene.enter = run;
+    scene.leave = () => { scene.clear(); dots.textContent = ''; };
+  })();
+
+  // ---------- Step 2 · usual shares ----------
+  (() => {
+    const scene = makeScene('Step 2 of 7 · reference_counts, reference_total, reference_q', 'Usual shares<br>from normal history', `
+      <p class="lead">Only <b style="color:${BLUE}">ref</b> rows are used. Each count gets an equal slice of the smoothing mass <span class="m">τ</span>, then is divided by the smoothed total.</p>
+      <div class="eq sm"><span class="m cq">q<sub>i</sub></span> = <span class="frac"><span><span class="m">r<sub>i</sub></span> + <span class="m">τ</span>/<span class="m">C</span></span><span><span class="m">R</span> + <span class="m">τ</span></span></span><span class="small" style="margin-left:10px"><span class="m">τ</span> = 1, <span class="m">C</span> = 5, <span class="m">R</span> = 100,000</span></div>
+      ${sqlBlock(['reference_counts', 'reference_total', 'reference_q'])}
+      <p class="small">Click a source to see its calculation.</p>`, 'step2');
+    const g = scene.viz;
+    const rowY = j => 212 + j * 70;
+    svg('text', { x: 640, y: 168, class: 'label', text: 'reference_counts' }, g);
+    svg('text', { x: 640, y: 190, class: 'tick', text: 'r = events in normal history' }, g);
+    svg('text', { x: 1180, y: 168, class: 'label', text: 'reference_q' }, g);
+    svg('text', { x: 1180, y: 190, class: 'tick', text: 'q = (r + τ/C) / (R + τ)' }, g);
+    const rows = [0, 1, 2, 3].map(j => {
+      const y = rowY(j);
+      const group = svg('g', { class: 'stepbox' }, g);
+      svg('rect', { class: 'box', x: 630, y: y - 8, width: 880, height: 54, rx: 8, fill: 'transparent', stroke: 'transparent' }, group);
+      svg('rect', { x: 640, y: y + 6, width: 18, height: 18, rx: 4, fill: COLORS[j] }, group);
+      svg('text', { x: 668, y: y + 21, class: 'label', text: NAMES[j] }, group);
+      const rBar = svg('rect', { x: 730, y: y + 2, width: 0, height: 26, rx: 3, fill: COLORS[j] }, group);
+      const rText = svg('text', { x: 738, y: y + 21, class: 'num' }, group);
+      const op = svg('text', { x: 1095, y: y + 21, 'text-anchor': 'middle', class: 'tick fade', opacity: 0, text: '+ 0.2, ÷ 100,001  →' }, group);
+      const qBar = svg('rect', { x: 1180, y: y + 2, width: 0, height: 26, rx: 3, fill: 'rgba(88,196,221,.22)', stroke: BLUE, 'stroke-width': 1.5 }, group);
+      const qText = svg('text', { x: 1188, y: y + 21, class: 'num', fill: BLUE }, group);
+      group.addEventListener('click', () => setState({ sel: j }));
+      return { group, rBar, rText, op, qBar, qText };
+    });
+    const oy = rowY(4);
+    const otherGroup = svg('g', { class: 'stepbox' }, g);
+    svg('rect', { class: 'box', x: 630, y: oy - 8, width: 880, height: 54, rx: 8, fill: 'transparent', stroke: 'transparent' }, otherGroup);
+    svg('rect', { x: 640, y: oy + 6, width: 18, height: 18, rx: 4, fill: COLORS[4] }, otherGroup);
+    svg('text', { x: 668, y: oy + 21, class: 'label', text: 'OTHER' }, otherGroup);
+    svg('text', { x: 760, y: oy + 21, class: 'tick', text: 'no ref rows, so no row in either table' }, otherGroup);
+    svg('text', { x: 1180, y: oy + 21, class: 'tick', fill: '#B48EDB', text: 'step 3 supplies the floor share' }, otherGroup);
+    otherGroup.addEventListener('click', () => setState({ sel: 4 }));
+    const formula = html('div', { class: 'ov', style: 'left:640px; top:575px; width:880px; font-size:28px' }, scene.el);
+    const note = html('div', { class: 'ov tnote', style: 'left:640px; top:690px; width:880px' }, scene.el);
+    const rWidth = r => (r / 48000) * 220, qWidth = q => q * 500;
+    function describe() {
+      const j = state.sel === 4 || state.sel <= 3 ? state.sel : 3;
+      const r = HISTORY[j];
+      formula.innerHTML = `<span class="m cq">q</span><sub>${NAMES[j]}</sub> = <span class="frac"><span>${fmtInt(r)} + 0.2</span><span>100,000 + 1</span></span> = <b>${Q[j].toFixed(7)}</b> <span class="small">= ${pct(Q[j], 4)}</span>`;
+      note.innerHTML = j === 4
+        ? `OTHER has no history, so <span class="mono">reference_q</span> has no row for it. A source first seen later still needs a positive usual share, because the score divides by q. Step 3 assigns it <b>0.2 / 100,001 = ${FLOOR.toFixed(7)}</b>.`
+        : `Without smoothing, q would be ${fmtInt(r)} / 100,000 = ${(r / R).toFixed(7)}. Smoothing spreads the weight of one event over five sources: it shifts common sources by a few millionths and keeps a positive share for sources with no history.`;
+      rows.forEach((row, i) => row.group.classList.toggle('flash', i === j));
+      otherGroup.classList.toggle('flash', j === 4);
+    }
+    scene.enter = () => {
+      scene.clear();
+      rows.forEach((row, j) => {
+        put(row.rBar, { width: 0 }); put(row.qBar, { width: 0 });
+        row.op.setAttribute('opacity', 0);
+        row.rText.textContent = ''; row.qText.textContent = '';
+        animate(row.rBar, { width: rWidth(HISTORY[j]) }, 700, 150 + j * 120);
+        scene.timers.push(setTimeout(() => { row.rText.textContent = fmtInt(HISTORY[j]); put(row.rText, { x: 738 + rWidth(HISTORY[j]) }); }, 850 + j * 120));
+        scene.timers.push(setTimeout(() => row.op.setAttribute('opacity', 1), 1250 + j * 120));
+        animate(row.qBar, { width: qWidth(Q[j]) }, 700, 1700 + j * 120);
+        scene.timers.push(setTimeout(() => { row.qText.textContent = pct(Q[j], 4); put(row.qText, { x: 1188 + qWidth(Q[j]) }); }, 2400 + j * 120));
+      });
+      describe();
+    };
+    scene.update = describe;
+  })();
+
+  // ---------- Step 3 · join current shares with usual shares ----------
+  (() => {
+    const scene = makeScene('Step 3 of 7 · observed', 'Current shares next<br>to usual shares', `
+      <p class="lead">Each window's counts become shares, <span class="m cp">p</span> = cnt / n. A <span class="mono">LEFT JOIN</span> on the source attaches its usual share <span class="m cq">q</span>. A source with no reference row gets the floor share.</p>
+      ${sqlBlock(['observed'])}
+      ${minuteControl()}
+      <div class="btns">${newSourceButton()}</div>`, 'step3');
+    const g = scene.viz;
+    const LROW = r => 238 + r * 44, RROW = j => 238 + j * 44, OROW = r => 610 + r * 34;
+    const leftTitle = svg('text', { x: 640, y: 168, class: 'label' }, g);
+    [['cat', 656, 'start'], ['cnt', 800, 'end'], ['n', 870, 'end'], ['p = cnt / n', 1010, 'end']].forEach(([text, x, anchor]) => svg('text', { x, y: 204, 'text-anchor': anchor, class: 'tick', text }, g));
+    svg('line', { x1: 640, x2: 1020, y1: 212, y2: 212, class: 'axis' }, g);
+    svg('text', { x: 1200, y: 168, class: 'label', text: 'reference_q' }, g);
+    [['cat', 1216, 'start'], ['q', 1480, 'end']].forEach(([text, x, anchor]) => svg('text', { x, y: 204, 'text-anchor': anchor, class: 'tick', text }, g));
+    svg('line', { x1: 1200, x2: 1490, y1: 212, y2: 212, class: 'axis' }, g);
+    [0, 1, 2, 3].forEach(j => {
+      svg('text', { x: 1216, y: RROW(j), class: 'mono-s', fill: INK[j], text: NAMES[j] }, g);
+      svg('text', { x: 1480, y: RROW(j), 'text-anchor': 'end', class: 'mono-s', fill: BLUE, text: Q[j].toFixed(7) }, g);
+    });
+    const floorBox = svg('g', { class: 'fade', opacity: 0.35 }, g);
+    svg('rect', { x: 1200, y: 420, width: 290, height: 62, rx: 8, fill: 'rgba(180,142,219,.08)', stroke: '#B48EDB', 'stroke-dasharray': '5 4' }, floorBox);
+    svg('text', { x: 1216, y: 444, class: 'tick', fill: '#B48EDB', text: 'no match: COALESCE floor' }, floorBox);
+    svg('text', { x: 1216, y: 470, class: 'mono-s', fill: '#B48EDB', text: `(τ/C)/(R+τ) = ${FLOOR.toFixed(7)}` }, floorBox);
+    const lines = NAMES.map((_, i) => svg('path', { fill: 'none', stroke: COLORS[i], 'stroke-width': 2, opacity: 0.9 }, g));
+    const left = NAMES.map((name, i) => {
+      const group = svg('g', { class: 'fade', opacity: 0 }, g);
+      group.style.transition = 'opacity .45s ease, transform .5s ease';
+      const cells = [
+        svg('text', { x: 656, y: 0, class: 'mono-s', fill: INK[i], text: name }, group),
+        svg('text', { x: 800, y: 0, 'text-anchor': 'end', class: 'mono-s' }, group),
+        svg('text', { x: 870, y: 0, 'text-anchor': 'end', class: 'mono-s' }, group),
+        svg('text', { x: 1010, y: 0, 'text-anchor': 'end', class: 'mono-s', fill: '#F4D345' }, group),
+      ];
+      return { group, cells };
+    });
+    svg('text', { x: 640, y: 548, class: 'label', text: 'observed' }, g);
+    [['role', 656, 'start'], ['w', 760, 'end'], ['cat', 800, 'start'], ['p', 990, 'end'], ['q', 1150, 'end']].forEach(([text, x, anchor]) => svg('text', { x, y: 582, 'text-anchor': anchor, class: 'tick', text }, g));
+    svg('line', { x1: 640, x2: 1160, y1: 590, y2: 590, class: 'axis' }, g);
+    const output = NAMES.map((name, i) => {
+      const group = svg('g', { class: 'fade', opacity: 0 }, g);
+      group.style.transition = 'opacity .45s ease, transform .5s ease';
+      const cells = [
+        svg('text', { x: 656, y: 0, class: 'mono-s', text: 'test' }, group),
+        svg('text', { x: 760, y: 0, 'text-anchor': 'end', class: 'mono-s' }, group),
+        svg('text', { x: 800, y: 0, class: 'mono-s', fill: INK[i], text: name }, group),
+        svg('text', { x: 990, y: 0, 'text-anchor': 'end', class: 'mono-s', fill: '#F4D345' }, group),
+        svg('text', { x: 1150, y: 0, 'text-anchor': 'end', class: 'mono-s', fill: BLUE }, group),
+      ];
+      return { group, cells };
+    });
+    const calNote = svg('text', { x: 1190, y: 630, class: 'tick' }, g);
+    const calNote2 = svg('text', { x: 1190, y: 652, class: 'tick' }, g);
+    const syncMinute = bindMinute(scene);
+    const syncNew = bindNew(scene);
+    function draw(animateIn) {
+      scene.clear();
+      const m = state.minute, counts = testCounts(m), n = sum(counts), p = shares(counts);
+      const present = NAMES.map((_, i) => i).filter(i => counts[i] > 0);
+      leftTitle.textContent = `counts and totals · test minute ${m}`;
+      floorBox.setAttribute('opacity', counts[4] > 0 ? 1 : 0.35);
+      NAMES.forEach((_, i) => {
+        const r = present.indexOf(i);
+        const row = left[i], o = output[i];
+        if (r < 0) {
+          row.group.setAttribute('opacity', 0); o.group.setAttribute('opacity', 0); lines[i].setAttribute('opacity', 0);
+          return;
+        }
+        row.group.style.transform = `translate(0px, ${LROW(r)}px)`;
+        o.group.style.transform = `translate(0px, ${OROW(r)}px)`;
+        row.cells[1].textContent = counts[i];
+        row.cells[2].textContent = n;
+        row.cells[3].textContent = p[i].toFixed(4);
+        o.cells[1].textContent = m;
+        o.cells[3].textContent = p[i].toFixed(4);
+        o.cells[4].textContent = (i === 4 ? FLOOR : Q[i]).toFixed(7);
+        const y1 = LROW(r) - 5, y2 = i === 4 ? 451 : RROW(i) - 5;
+        lines[i].setAttribute('d', `M 1022 ${y1} C 1110 ${y1}, 1110 ${y2}, ${i === 4 ? 1198 : 1206} ${y2}`);
+        lines[i].setAttribute('stroke-dasharray', i === 4 ? '6 5' : 'none');
+        const base = animateIn ? 200 + r * 160 : 0;
+        if (animateIn) { row.group.setAttribute('opacity', 0); o.group.setAttribute('opacity', 0); lines[i].setAttribute('opacity', 0); }
+        scene.timers.push(setTimeout(() => row.group.setAttribute('opacity', 1), base));
+        scene.timers.push(setTimeout(() => {
+          lines[i].setAttribute('opacity', 0.9);
+          if (i !== 4) drawLine(lines[i], 0, scene.timers);
+          else { lines[i].style.strokeDasharray = ''; lines[i].style.strokeDashoffset = ''; }
+        }, base + (animateIn ? 700 : 0)));
+        scene.timers.push(setTimeout(() => o.group.setAttribute('opacity', 1), base + (animateIn ? 1300 : 150)));
+      });
+      const calRows = sum(CALIBRATION.map(presentCount));
+      calNote.textContent = `The same join runs for every cal window:`;
+      calNote2.textContent = `${calRows} observed rows for the 99 normal minutes.`;
+      syncMinute(); syncNew();
+    }
+    scene.enter = () => draw(true);
+    scene.update = () => draw(false);
+  })();
+
+  // ---------- Step 4a · what each source contributes ----------
+  (() => {
+    const sub = (symbol, color) => `<span class="m ${color}">${symbol}<sub>i</sub></span>`;
+    const P = sub('p', 'cp'), Qi = sub('q', 'cq');
+    const scene = makeScene('Step 4 of 7 · the score', 'What each source<br>contributes', `
+      <p class="lead">The score adds one term per source, its contribution ${sub('c', 'cc')}. Each term multiplies two changes: how many points the share moved, and how large that move is relative to the usual share.</p>
+      <div class="eq sm">${sub('c', 'cc')} = <span class="frac"><span>(${P} − ${Qi})<sup>2</sup></span><span>${Qi}</span></span> = (${P} − ${Qi}) × <span class="frac"><span>${P} − ${Qi}</span><span>${Qi}</span></span></div>
+      <p class="small">Each block's width is the first change and its height is the second, so its area is <span class="m">c<sub>i</sub></span>. The score <span class="m">X</span> is the total area. The SQL column <span class="mono">cell</span> holds <span class="m">c<sub>i</sub></span>.</p>
+      ${minuteControl()}
+      <div class="btns"><button class="btn" data-mode="window">This minute</button><button class="btn" data-mode="compare">A rare and a common source, each up 1 point</button>${newSourceButton()}</div>
+      <div class="readout" data-out="calc"></div>`, 'step4');
+    const g = scene.viz;
+    const PX0 = 700, PX1 = 1480, PB = 700, PT = 216, W = PX1 - PX0, H = PB - PT;
+    const DOMAINS = {
+      window: { w: 0.7, h: 15, xt: [0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7], yt: [0, 5, 10, 15] },
+      compare: { w: 0.024, h: 1.2, xt: [0, 0.01, 0.02], yt: [0, 0.5, 1] },
+    };
+    const header = svg('text', { x: PX0, y: 140, class: 'label' }, g);
+    const axes = svg('g', {}, g);
+    svg('line', { x1: PX0, x2: PX1, y1: PB, y2: PB, class: 'axis' }, g);
+    svg('line', { x1: PX0, x2: PX0, y1: PB, y2: PT - 6, class: 'axis' }, g);
+    svg('text', { x: (PX0 + PX1) / 2, y: PB + 56, 'text-anchor': 'middle', class: 'tick', text: 'width: points of share moved, |p − q|' }, g);
+    svg('text', { x: PX0 - 86, y: (PB + PT) / 2, 'text-anchor': 'middle', class: 'tick', transform: `rotate(-90 ${PX0 - 86} ${(PB + PT) / 2})`, text: 'height: move relative to usual share, |p − q| / q' }, g);
+    const divider = svg('line', { x1: PX0, x2: PX0, y1: PB, y2: PT - 30, stroke: '#59616b', 'stroke-dasharray': '4 5', opacity: 0 }, g);
+    const gainText = svg('text', { y: 178, 'text-anchor': 'end', class: 'tick', fill: GREEN }, g);
+    const lossText = svg('text', { y: 178, class: 'tick', fill: MAROON }, g);
+    const blocks = NAMES.map((name, i) => {
+      const rect = svg('rect', { x: PX0, y: PB, width: 0, height: 0, stroke: '#0b0d11', 'stroke-width': 1, opacity: 0.9, class: 'fade' }, g);
+      rect.style.cursor = 'pointer';
+      rect.addEventListener('click', () => setState({ sel: i }));
+      const cut = svg('polyline', { fill: 'none', stroke: '#0b0d11', 'stroke-width': 5, opacity: 0 }, g);
+      const nameText = svg('text', { x: PX0, y: PB, 'text-anchor': 'middle', class: 'label' }, g);
+      const areaText = svg('text', { x: PX0, y: PB, 'text-anchor': 'middle', class: 'num' }, g);
+      const inside = svg('text', { 'text-anchor': 'middle', class: 'num', fill: '#0b0d11' }, g);
+      return { rect, cut, nameText, areaText, inside };
+    });
+    const pair = [0, 1].map(() => ({
+      rect: svg('rect', { x: PX0, y: PB, width: 0, height: 0, fill: GREEN, opacity: 0, stroke: '#0b0d11', class: 'fade' }, g),
+      top: svg('text', { 'text-anchor': 'middle', class: 'label', opacity: 0 }, g),
+      sub: svg('text', { 'text-anchor': 'middle', class: 'num', opacity: 0 }, g),
+    }));
+    function drawAxes(domain) {
+      axes.textContent = '';
+      domain.xt.forEach(v => {
+        const x = PX0 + (v / domain.w) * W;
+        svg('line', { x1: x, x2: x, y1: PB, y2: PB + 6, class: 'axis' }, axes);
+        svg('text', { x, y: PB + 25, 'text-anchor': 'middle', class: 'tick', text: `${Math.round(v * 100)} pts` }, axes);
+      });
+      domain.yt.forEach(v => {
+        const y = PB - (v / domain.h) * H;
+        svg('line', { x1: PX0, x2: PX1, y1: y, y2: y, class: 'gridline' }, axes);
+        svg('text', { x: PX0 - 12, y: y + 5, 'text-anchor': 'end', class: 'tick', text: `${Math.round(v * 100).toLocaleString('en-US')}%` }, axes);
+      });
+    }
+    const syncMinute = bindMinute(scene);
+    const syncNew = bindNew(scene);
+    scene.col.querySelectorAll('[data-mode]').forEach(button => button.addEventListener('click', () => setState({ mode: button.dataset.mode })));
+    scene.col.querySelector('[data-act="new"]').addEventListener('click', () => setState({ mode: 'window', sel: state.newSource ? 4 : 3 }));
+    const signed = (v, digits = 1) => `${v >= 0 ? '+' : '−'}${Math.abs(v).toFixed(digits)}`;
+    const signedPct = rel => `${rel >= 0 ? '+' : '−'}${Math.round(Math.abs(rel) * 100).toLocaleString('en-US')}%`;
+    const fmtRatio = v => (v >= 1 ? v.toLocaleString('en-US', { minimumFractionDigits: 1, maximumFractionDigits: 1 }) : v.toFixed(3));
+    const fmtShare = v => (v >= 0.001 || v === 0 ? pct(v, 2) : `${(100 * v).toPrecision(2)}%`);
+    const fmtArea = v => (v >= 0.01 ? v.toFixed(2) : v.toFixed(3));
+    const zigzag = (x, w, y) => {
+      const n = Math.max(2, Math.round(w / 9));
+      return Array.from({ length: n + 1 }, (_, k) => `${x - 2 + (k * (w + 4)) / n},${y + (k % 2 ? -5 : 5)}`).join(' ');
+    };
+    function hideBlock(b) {
+      animate(b.rect, { opacity: 0, width: 0 }, 400);
+      b.cut.setAttribute('opacity', 0);
+      b.nameText.textContent = ''; b.areaText.textContent = ''; b.inside.textContent = '';
+    }
+    function draw() {
+      const domain = DOMAINS[state.mode];
+      drawAxes(domain);
+      const sx = W / domain.w, sy = H / domain.h;
+      scene.col.querySelectorAll('[data-mode]').forEach(button => button.classList.toggle('on', button.dataset.mode === state.mode));
+      scene.col.querySelectorAll('[data-mode]').forEach(button => button.classList.toggle('y', button.dataset.mode === state.mode));
+      syncMinute(); syncNew();
+      if (state.mode === 'compare') {
+        blocks.forEach(hideBlock);
+        divider.setAttribute('opacity', 0); gainText.textContent = ''; lossText.textContent = '';
+        const specs = [{ q: 0.01, p: 0.02, x: 0, label: '1% → 2%' }, { q: 0.10, p: 0.11, x: 0.014, label: '10% → 11%' }];
+        specs.forEach((spec, k) => {
+          const d = spec.p - spec.q, rel = d / spec.q, c = d * rel;
+          const x = PX0 + spec.x * sx, w = d * sx, h = rel * sy;
+          animate(pair[k].rect, { x, width: w, y: PB - h, height: h, opacity: 0.9 }, 800);
+          put(pair[k].top, { x: x + w / 2, y: PB - h - 40, opacity: 1 });
+          put(pair[k].sub, { x: x + w / 2, y: PB - h - 14, opacity: 1 });
+          pair[k].top.textContent = spec.label;
+          pair[k].sub.textContent = `1 point × ${Math.round(rel * 100)}% = ${c.toFixed(4)}`;
+        });
+        header.textContent = 'Two sources, each up 1 point';
+        out(scene, 'calc').innerHTML = 'Both sources moved <b>1 point</b>. The rare source doubled (<b>+100%</b>); the common one grew <b>10%</b>.<br>The rare source\'s area is <b>10 times</b> larger: 0.0100 versus 0.0010.';
+        return;
+      }
+      pair.forEach(item => { animate(item.rect, { opacity: 0 }, 300); item.top.setAttribute('opacity', 0); item.sub.setAttribute('opacity', 0); });
+      const m = state.minute, counts = testCounts(m), p = shares(counts), c = cells(counts), X = sparseScore(counts);
+      const items = NAMES.map((_, i) => ({ i, d: p[i] - Q[i], rel: (p[i] - Q[i]) / Q[i], cell: c[i] }));
+      const gains = items.filter(t => t.d > 0).sort((u, v) => v.cell - u.cell || u.i - v.i);
+      const losses = items.filter(t => t.d < 0).sort((u, v) => v.cell - u.cell || u.i - v.i);
+      const hMax = domain.h * 1.04;
+      const s = state.sel <= 4 ? state.sel : 3;
+      let cursor = PX0;
+      [...gains, ...losses].forEach(t => {
+        const b = blocks[t.i];
+        const w = Math.abs(t.d) * sx;
+        if (w <= 0.5) { hideBlock(b); return; }
+        const clipped = Math.abs(t.rel) > hMax, h = Math.min(Math.abs(t.rel), hMax) * sy, top = PB - h;
+        b.rect.setAttribute('fill', t.d > 0 ? GREEN : MAROON);
+        animate(b.rect, { x: cursor, width: w, y: top, height: h, opacity: 0.9 }, 800);
+        b.cut.setAttribute('points', clipped ? zigzag(cursor, w, top + 18) : '');
+        b.cut.setAttribute('opacity', clipped ? 1 : 0);
+        const labelled = w >= 26;
+        b.nameText.textContent = labelled ? NAMES[t.i] : '';
+        b.areaText.textContent = labelled ? fmtArea(t.cell) : '';
+        animate(b.nameText, { x: cursor + w / 2, y: top - 30 }, 800);
+        animate(b.areaText, { x: cursor + w / 2, y: top - 9 }, 800);
+        b.nameText.style.fill = t.i === s ? '#F4D345' : '#e3e6e9';
+        b.inside.textContent = w > 200 && h > 60 ? `${signed(t.d * 100, 0)} points × ${signedPct(t.rel)}` : '';
+        put(b.inside, { x: cursor + w / 2, y: top + h / 2 + 6 });
+        cursor += w;
+      });
+      items.filter(t => t.d === 0).forEach(t => hideBlock(blocks[t.i]));
+      const gainedPoints = sum(gains.map(t => t.d)), lostPoints = -sum(losses.map(t => t.d));
+      const split = PX0 + gainedPoints * sx;
+      put(divider, { x1: split, x2: split });
+      divider.setAttribute('opacity', gainedPoints > 0.002 ? 1 : 0);
+      put(gainText, { x: split - 10 }); put(lossText, { x: split + 10 });
+      gainText.textContent = gainedPoints > 0.002 ? `gained ${(gainedPoints * 100).toFixed(1)} points` : '';
+      lossText.textContent = gainedPoints > 0.002 ? `lost ${(lostPoints * 100).toFixed(1)} points` : '';
+      header.textContent = `Minute ${m}${state.newSource && m === NEW_MINUTE ? ' with the new source' : ''} · score X = total area = ${X.toFixed(2)}`;
+      const t = items[s], name = `<sub>${NAMES[s]}</sub>`;
+      const clipped = [...gains, ...losses].filter(u => Math.abs(u.rel) > hMax && Math.abs(u.d) * sx > 0.5);
+      out(scene, 'calc').innerHTML = `${LABELS[s]}: <span class="m">p</span>${name} = <b>${pct(p[s])}</b>, <span class="m">q</span>${name} = <b>${fmtShare(Q[s])}</b><br>`
+        + `moved <b>${signed(t.d * 100)} points</b>, which is <b>${signedPct(t.rel)}</b> of its usual share<br>`
+        + `<span class="m">c</span>${name} = ${Math.abs(t.d).toFixed(3)} × ${fmtRatio(Math.abs(t.rel))} = <b>${t.cell.toFixed(4)}</b>${X > 0 ? ` (${pct(t.cell / X)} of <span class="m">X</span>)` : ''}`
+        + clipped.map(u => `<br><span style="color:${INK[4]}">The ${NAMES[u.i]} block is cut off. Its full height is ${signedPct(u.rel)}.</span>`).join('')
+        + '<br><span style="color:#8f989f">Click a block to see its calculation. Shares sum to one, so the points gained equal the points lost.</span>';
+    }
+    scene.enter = draw;
+    scene.update = draw;
+  })();
+
+  // ---------- Step 4b · the score in SQL ----------
+  (() => {
+    const scene = makeScene('Step 4 of 7 · scored_raw, scored', 'The score from<br>present sources only', `
+      <p class="lead">A window has rows only for the sources it contains. Because <span class="m cp">p</span> and <span class="m cq">q</span> each sum to one, those rows are enough to compute the full sum.</p>
+      ${sqlBlock(['scored_raw', 'scored'])}
+      ${minuteControl()}
+      <div class="btns">${newSourceButton()}</div>`, 'step4sql');
+    const deriv = html('div', { class: 'ov deriv', style: 'left:640px; top:96px; width:880px' }, scene.el);
+    const frac = (top, bottom) => `<span class="frac"><span>${top}</span><span>${bottom}</span></span>`;
+    deriv.innerHTML = [
+      [`<span class="m">X</span> = Σ ${frac('(<span class="m cp">p</span> − <span class="m cq">q</span>)<sup>2</sup>', '<span class="m cq">q</span>')}`, 'sum over all C = 5 sources'],
+      [`= Σ ${frac('<span class="m cp">p</span><sup>2</sup>', '<span class="m cq">q</span>')} − 2 <span class="hl" data-h="p">Σ <span class="m cp">p</span></span> + <span class="hl" data-h="q">Σ <span class="m cq">q</span></span>`, 'expand the square'],
+      [`= Σ ${frac('<span class="m cp">p</span><sup>2</sup>', '<span class="m cq">q</span>')} − 2 + 1`, 'shares sum to one: Σ p = 1 and Σ q = 1'],
+      [`= Σ<sub><span class="m">p</span> &gt; 0</sub> ${frac('<span class="m cp">p</span><sup>2</sup>', '<span class="m cq">q</span>')} − 1`, 'a source with p = 0 adds 0 to Σ p²/q'],
+    ].map(([math, note]) => `<div class="dl"><span>${math}</span><span class="dn">${note}</span></div>`).join('');
+    const table = html('div', { class: 'ov', style: 'left:640px; top:470px; width:880px' }, scene.el);
+    const syncMinute = bindMinute(scene);
+    const syncNew = bindNew(scene);
+    function render() {
+      const m = state.minute, counts = testCounts(m), p = shares(counts), c = cells(counts);
+      const X = sparseScore(counts), dense = denseScore(counts);
+      const sparseSum = sum(p.map((pi, i) => (pi > 0 ? pi * pi / Q[i] : 0)));
+      const rows = NAMES.map((name, i) => (p[i] > 0
+        ? `<tr><td style="color:${INK[i]}">${name}</td><td>${p[i].toFixed(4)}</td><td>${(Q[i]).toFixed(7)}</td><td class="hl-cell">${(p[i] * p[i] / Q[i]).toFixed(6)}</td><td>${fmtNum(c[i], 6)}</td></tr>`
+        : `<tr class="dimrow"><td>${name}</td><td>0</td><td>${Q[i].toFixed(7)}</td><td>no row</td><td>${fmtNum(c[i], 7)}</td></tr>`)).join('');
+      table.innerHTML = `<table class="tbl" style="width:880px"><caption>test minute ${m}: rows that exist, and the full sum for comparison</caption>
+        <tr><th>cat</th><th>p</th><th>q</th><th>p²/q · rows in the window</th><th>(p − q)²/q · all sources</th></tr>${rows}
+        <tr class="sumrow"><td>sum</td><td></td><td></td><td class="hl-cell">Σ = ${sparseSum.toFixed(6)}</td><td>Σ = ${dense.toFixed(6)}</td></tr></table>
+        <div class="tnote">score = GREATEST(Σ p²/q − 1, 0) = <b>${X.toFixed(6)}</b> · the full sum gives <b>${dense.toFixed(6)}</b><br>score_key = ROUND(score, 6) = <b>${scoreKey(X).toFixed(6)}</b>. Alerts compare these keys, so DuckDB, ADX, and NumPy break ties the same way.</div>`;
+      syncMinute(); syncNew();
+    }
+    scene.enter = () => {
+      scene.clear();
+      const lines = [...deriv.querySelectorAll('.dl')];
+      lines.forEach(line => line.classList.remove('on', 'focus'));
+      deriv.querySelectorAll('.hl').forEach(hl => hl.classList.remove('on'));
+      lines.forEach((line, i) => scene.timers.push(setTimeout(() => {
+        lines.forEach(other => other.classList.remove('focus'));
+        line.classList.add('on', 'focus');
+        if (i === 2) deriv.querySelectorAll('.hl').forEach(hl => hl.classList.add('on'));
+      }, 250 + i * 1100)));
+      scene.timers.push(setTimeout(() => deriv.querySelectorAll('.hl').forEach(hl => hl.classList.remove('on')), 250 + 4 * 1100));
+      render();
+    };
+    scene.update = render;
+  })();
+
+  // ---------- Step 5 · rank the sources that gained share ----------
+  (() => {
+    const scene = makeScene('Step 5 of 7 · ranked, top_drivers', 'Rank the sources<br>that gained share', `
+      <p class="lead">Only test windows are ranked. Sources whose share did not rise are dropped. The rest are sorted by contribution, ties broken by source, and numbered.</p>
+      ${sqlBlock(['ranked', 'top_drivers'])}
+      ${minuteControl()}
+      <div class="ctl"><label><span>top_k</span><output data-out="k"></output></label><input type="range" min="1" max="5" step="1" data-in="k" aria-label="top_k"></div>
+      <div class="btns">${newSourceButton()}</div>`, 'step5');
+    const box = html('div', { class: 'ov rk', style: 'left:640px; top:120px; width:880px; height:700px' }, scene.el);
+    const heading = html('div', { class: 'zone', style: 'top:0px' }, box);
+    const dropHeading = html('div', { class: 'zone', style: 'top:0px', text: 'dropped · share did not rise (p ≤ q)' }, box);
+    dropHeading.style.transition = 'transform .7s cubic-bezier(.4,0,.2,1)';
+    const cutline = html('div', { class: 'cutline', html: '<span></span>' }, box);
+    const rows = NAMES.map((name, i) => {
+      const row = html('div', { class: 'row', html: `<span class="badge-r"></span><span class="sw" style="background:${COLORS[i]}"></span><span class="nm">${LABELS[i]}</span><span class="v" data-c="p"></span><span class="v" data-c="q"></span><span class="v" data-c="cell"></span><span class="bar"><i></i></span><span class="tag"></span>` }, box);
+      return row;
+    });
+    const kInput = scene.col.querySelector('[data-in="k"]');
+    kInput.addEventListener('input', () => setState({ topK: Number(kInput.value) }));
+    const syncMinute = bindMinute(scene);
+    const syncNew = bindNew(scene);
+    const Y_RANK = r => 30 + r * 58;
+    function render(replay) {
+      scene.clear();
+      const m = state.minute, counts = testCounts(m), p = shares(counts), c = cells(counts);
+      const present = NAMES.map((_, i) => i).filter(i => counts[i] > 0);
+      const gained = present.filter(i => p[i] > Q[i]).sort((u, v) => c[v] - c[u] || u - v);
+      const lost = present.filter(i => !(p[i] > Q[i]));
+      const maxCell = Math.max(...gained.map(i => c[i]), 1e-300);
+      const dropTop = Y_RANK(Math.max(gained.length, 1)) + 48;
+      const Y_DROP = r => dropTop + 30 + r * 58;
+      dropHeading.style.transform = `translateY(${dropTop}px)`;
+      dropHeading.style.opacity = lost.length ? 1 : 0;
+      heading.textContent = `test minute ${m} · ranked by contribution`;
+      rows.forEach((row, i) => {
+        row.querySelector('[data-c="p"]').textContent = `p ${pct(p[i])}`;
+        row.querySelector('[data-c="q"]').textContent = `q ${pct(Q[i], i === 4 ? 4 : 1)}`;
+        row.querySelector('[data-c="cell"]').textContent = `cell ${fmtNum(c[i], 4)}`;
+        row.querySelector('.bar i').style.width = gained.includes(i) ? `${Math.max(1, (100 * c[i]) / maxCell)}%` : '0%';
+        row.style.display = present.includes(i) ? 'flex' : 'none';
+      });
+      const finalState = () => {
+        gained.forEach((i, r) => {
+          const row = rows[i];
+          row.style.transform = `translateY(${Y_RANK(r)}px)`;
+          row.classList.remove('lost');
+          row.classList.toggle('cut', r >= state.topK);
+          row.querySelector('.badge-r').textContent = r + 1;
+          row.querySelector('.badge-r').style.opacity = 1;
+          row.querySelector('.tag').textContent = r >= state.topK ? 'beyond top_k' : `driver_rank ${r + 1}`;
+        });
+        lost.forEach((i, r) => {
+          const row = rows[i];
+          row.style.transform = `translateY(${Y_DROP(r)}px)`;
+          row.classList.add('lost'); row.classList.remove('cut');
+          row.querySelector('.badge-r').style.opacity = 0;
+          row.querySelector('.tag').textContent = 'lost share';
+        });
+        const kept = Math.min(state.topK, gained.length);
+        cutline.style.opacity = gained.length > state.topK ? 1 : 0;
+        cutline.style.transform = `translateY(${Y_RANK(kept) - 6}px)`;
+        cutline.querySelector('span').textContent = `top_k = ${state.topK}`;
+      };
+      if (replay && !reduceMotion) {
+        present.forEach((i, r) => {
+          const row = rows[i];
+          row.classList.remove('lost', 'cut');
+          row.querySelector('.badge-r').style.opacity = 0;
+          row.querySelector('.tag').textContent = '';
+          row.style.transition = 'none';
+          row.style.transform = `translateY(${Y_RANK(r)}px)`;
+          void row.offsetWidth;
+          row.style.transition = '';
+        });
+        cutline.style.opacity = 0;
+        scene.timers.push(setTimeout(() => lost.forEach((i, r) => {
+          rows[i].style.transform = `translateY(${Y_DROP(r)}px)`;
+          rows[i].classList.add('lost');
+          rows[i].querySelector('.tag').textContent = 'lost share';
+        }), 700));
+        scene.timers.push(setTimeout(finalState, 1500));
+      } else {
+        finalState();
+      }
+      kInput.value = state.topK;
+      out(scene, 'k').textContent = state.topK;
+      syncMinute(); syncNew();
+    }
+    scene.enter = () => render(true);
+    scene.update = patch => render(!(patch && 'topK' in patch));
+  })();
+
+  // ---------- Step 6 · calibration ----------
+  (() => {
+    const scene = makeScene('Step 6 of 7 · calibration, test_scores', 'Rank the score<br>among normal windows', `
+      <p class="lead">A score has no fixed scale. Its p-value is its rank among the score keys of the 99 normal cal minutes. An alert needs p̂ ≤ <span class="m ca">α</span>.</p>
+      <p class="small">When new normal minutes behave like the cal minutes, at most a fraction α of them raise false alerts. The cal minutes are kept out of ref, so they score like new normal minutes.</p>
+      <div class="eq sm"><span class="m cv">p&#770;</span> = <span class="frac"><span>1 + <span class="m">k</span></span><span><span class="m">n</span> + 1</span></span><span class="readout" data-out="pv" style="margin:0 0 0 8px"></span></div>
+      ${sqlBlock(['calibration', 'test_scores'])}
+      ${alphaControl()}
+      <div class="btns">${[3, 4, 5, 8].map(m => `<button class="btn" data-minute="${m}">Minute ${m}</button>`).join('')}${newSourceButton()}<span class="badge" data-out="badge">no alert</span></div>`, 'step6');
+    const g = scene.viz;
+    const AX = { x0: 660, x1: 1500, y: 650 };
+    const LMIN = -3, LMAX = 3;
+    const xOf = v => AX.x0 + (Math.min(LMAX, Math.max(LMIN, Math.log10(Math.max(v, 1e-12)))) - LMIN) / (LMAX - LMIN) * (AX.x1 - AX.x0);
+    const vOf = x => 10 ** (LMIN + ((x - AX.x0) / (AX.x1 - AX.x0)) * (LMAX - LMIN));
+    const region = svg('rect', { x: AX.x1, y: 250, width: 0, height: AX.y - 250, fill: 'rgba(252,98,85,.09)' }, g);
+    svg('line', { x1: AX.x0, x2: AX.x1, y1: AX.y, y2: AX.y, class: 'axis' }, g);
+    for (let e = LMIN; e <= LMAX; e++) {
+      const x = xOf(10 ** e);
+      svg('line', { x1: x, x2: x, y1: AX.y, y2: AX.y + 7, class: 'axis' }, g);
+      svg('text', { x, y: AX.y + 28, 'text-anchor': 'middle', class: 'tick', text: e === LMIN ? '≤ 0.001' : (10 ** e).toLocaleString('en-US') }, g);
+    }
+    svg('text', { x: (AX.x0 + AX.x1) / 2, y: AX.y + 58, 'text-anchor': 'middle', class: 'tick', text: 'score key (log scale)' }, g);
+    svg('circle', { cx: 672, cy: 199, r: 5.5, fill: '#6f777f' }, g);
+    svg('text', { x: 684, y: 204, class: 'tick', text: 'one normal cal minute' }, g);
+    svg('circle', { cx: 860, cy: 199, r: 5.5, fill: TEAL }, g);
+    svg('text', { x: 872, y: 204, class: 'tick', text: 'key ≥ test key (counted in k)' }, g);
+    svg('text', { x: AX.x1, y: 204, 'text-anchor': 'end', class: 'tick', text: 'drag the yellow line to try any score' }, g);
+    const sorted = CAL_KEYS.map((v, i) => [v, i]).sort((u, w) => u[0] - w[0]);
+    const stacks = new Map();
+    const dots = new Array(CAL_N);
+    sorted.forEach(([v, i], rank) => {
+      const bin = Math.round(xOf(Math.max(v, 1e-3)) / 13);
+      const level = stacks.get(bin) || 0;
+      stacks.set(bin, level + 1);
+      dots[i] = svg('circle', { cx: bin * 13, cy: 150, r: 5.5, class: 'dot', opacity: 0 }, g);
+      dots[i].style.fill = '#6f777f';
+      dots[i].__target = AX.y - 14 - level * 13;
+      dots[i].__rank = rank;
+    });
+    const cutLine = svg('line', { x1: AX.x1, x2: AX.x1, y1: 250, y2: AX.y, stroke: RED, 'stroke-width': 2, 'stroke-dasharray': '6 6' }, g);
+    const cutText = svg('text', { y: 240, class: 'num', fill: RED }, g);
+    const markerLine = svg('line', { y1: 290, y2: AX.y + 4, stroke: COLORS[3], 'stroke-width': 3 }, g);
+    const markerText = svg('text', { y: 276, 'text-anchor': 'middle', class: 'label', fill: COLORS[3] }, g);
+    const markerHit = svg('rect', { y: 270, width: 34, height: AX.y - 260, class: 'hit drag' }, g);
+    const markerKnob = svg('circle', { cy: 290, r: 11, fill: COLORS[3], class: 'drag' }, g);
+    let dragging = false;
+    const toLocal = event => { const rect = g.getBoundingClientRect(); return ((event.clientX - rect.left) / rect.width) * 1600; };
+    for (const target of [markerKnob, markerHit]) {
+      target.addEventListener('pointerdown', event => { dragging = true; target.setPointerCapture(event.pointerId); event.preventDefault(); });
+      target.addEventListener('pointermove', event => { if (dragging) setState({ marker: vOf(Math.min(AX.x1, Math.max(AX.x0, toLocal(event)))) }); });
+      target.addEventListener('pointerup', () => { dragging = false; });
+    }
+    scene.col.querySelectorAll('[data-minute]').forEach(button => button.addEventListener('click', () => setState({ minute: Number(button.dataset.minute), marker: null })));
+    const syncAlpha = bindAlpha(scene);
+    const syncNew = bindNew(scene);
+    function draw() {
+      const value = state.marker ?? minuteScore(state.minute);
+      const { k, p } = pValue(value);
+      const alert = isAlert(value, state.alpha);
+      const x = xOf(Math.max(value, 1e-3));
+      const move = dragging ? put : (node, values) => animate(node, values, 600);
+      move(markerLine, { x1: x, x2: x }); move(markerKnob, { cx: x }); move(markerHit, { x: x - 17 }); move(markerText, { x });
+      markerText.textContent = state.marker === null ? `minute ${state.minute}: ${fmtScore(value)}` : fmtScore(value);
+      const key = scoreKey(value);
+      dots.forEach((dot, i) => { dot.style.fill = CAL_KEYS[i] >= key ? TEAL : '#6f777f'; });
+      const cut = cutoff(state.alpha);
+      const cx = Number.isFinite(cut) ? xOf(Math.max(cut, 1e-3)) : AX.x1;
+      animate(cutLine, { x1: cx, x2: cx }, 500);
+      animate(region, { x: cx, width: AX.x1 - cx }, 500);
+      put(cutText, { x: cx + 8 });
+      cutText.textContent = Number.isFinite(cut) ? `alert when key > ${fmtScore(cut)}` : 'no alert possible';
+      out(scene, 'pv').innerHTML = `= (1 + ${k}) / (99 + 1) = <b>${p.toFixed(2)}</b>`;
+      const badge = out(scene, 'badge');
+      badge.textContent = alert ? 'alert' : 'no alert';
+      badge.classList.toggle('on', alert);
+      scene.col.querySelectorAll('[data-minute]').forEach(button => button.classList.toggle('on', state.marker === null && Number(button.dataset.minute) === state.minute));
+      scene.col.querySelectorAll('[data-minute]').forEach(button => button.classList.toggle('y', state.marker === null && Number(button.dataset.minute) === state.minute));
+      syncAlpha(); syncNew();
+    }
+    scene.enter = () => {
+      dots.forEach(dot => { put(dot, { cy: 150, opacity: 0 }); animate(dot, { cy: dot.__target, opacity: 1 }, 700, dot.__rank * 9); });
+      draw();
+    };
+    scene.update = draw;
+  })();
+
+  // ---------- Step 7 · one row per window ----------
+  (() => {
+    const scene = makeScene('Step 7 of 7 · final SELECT', 'One row per window', `
+      <p class="lead">The last <span class="mono">SELECT</span> joins each test window's score and p-value with its ranked sources and marks an alert when the p-value is at most <span class="m ca">α</span>. A window with no ranked source still returns one row.</p>
+      ${sqlBlock(null)}
+      ${alphaControl()}
+      <div class="btns">${newSourceButton()}</div>
+      <p class="small">Click a minute on the timeline to see its rows.</p>`, 'step7');
+    const tables = html('div', { class: 'ov', style: 'left:640px; top:70px; width:880px' }, scene.el);
+    const g = scene.viz;
+    const xs = m => 716 + m * 68;
+    const Y = v => 780 - ((Math.min(3, Math.max(-3, Math.log10(Math.max(v, 1e-3)))) + 3) / 6) * 270;
+    for (const e of [-3, -1, 1, 3]) {
+      svg('line', { x1: xs(0) - 30, x2: xs(11) + 30, y1: Y(10 ** e), y2: Y(10 ** e), class: 'gridline' }, g);
+      svg('text', { x: xs(0) - 40, y: Y(10 ** e) + 5, 'text-anchor': 'end', class: 'tick', text: e === -3 ? '≤ 0.001' : (10 ** e).toLocaleString('en-US') }, g);
+    }
+    svg('text', { x: 640, y: 492, class: 'tick', text: 'score by test minute (log scale)' }, g);
+    const band = svg('rect', { x: xs(0) - 30, y: 500, width: 60, height: 300, fill: 'rgba(255,255,255,.05)', rx: 6 }, g);
+    const cutLine = svg('line', { x1: xs(0) - 30, x2: xs(11) + 30, stroke: RED, 'stroke-width': 2, 'stroke-dasharray': '6 6' }, g);
+    const cutText = svg('text', { x: xs(0) - 26, class: 'num', fill: RED }, g);
+    const path = svg('polyline', { fill: 'none', stroke: COLORS[3], 'stroke-width': 2, opacity: 0.7 }, g);
+    const marks = BASE.map((_, m) => {
+      const ring = svg('circle', { cx: xs(m), r: 12, fill: 'none', stroke: RED, 'stroke-width': 2.5, opacity: 0 }, g);
+      const dot = svg('circle', { cx: xs(m), r: 6, fill: COLORS[3] }, g);
+      const label = svg('text', { x: xs(m), 'text-anchor': 'middle', class: 'num', fill: '#e3e6e9' }, g);
+      svg('text', { x: xs(m), y: 812, 'text-anchor': 'middle', class: 'tick', text: m }, g);
+      const hit = svg('rect', { x: xs(m) - 34, y: 500, width: 68, height: 325, class: 'hit' }, g);
+      hit.addEventListener('click', () => setState({ minute: m, marker: null }));
+      return { ring, dot, label };
+    });
+    const syncAlpha = bindAlpha(scene);
+    const syncNew = bindNew(scene);
+    function render(flash) {
+      const m = state.minute, X = minuteScore(m), { p } = pValue(X), alert = isAlert(X, state.alpha);
+      const ranked = drivers(testCounts(m), 5);
+      const row = cellsList => `<tr${flash ? ' class="flash"' : ''}>${cellsList.map(v => `<td>${v}</td>`).join('')}</tr>`;
+      const testScores = `<table class="tbl" style="width:350px"><caption>test_scores</caption><tr><th>w</th><th>score</th><th>p_value</th></tr>${row([m, X.toFixed(4), p.toFixed(2)])}</table>`;
+      const top = `<table class="tbl" style="width:470px"><caption>top_drivers</caption><tr><th>w</th><th>cat</th><th>cell</th><th>driver_rank</th></tr>${ranked.length ? ranked.map((d, i) => row([m, `<span style="color:${INK[d.i]}">${d.name}</span>`, fmtNum(d.cell, 4), i + 1])).join('') : '<tr class="dimrow"><td colspan="4">no rows: no source gained share</td></tr>'}</table>`;
+      const resultRows = (ranked.length ? ranked : [null]).map((d, i) => row([m, X.toFixed(4), p.toFixed(2), `<span style="color:${alert ? RED : DIM}">${alert}</span>`, d ? `<span style="color:${INK[d.i]}">${d.name}</span>` : 'NULL', d ? fmtNum(d.cell, 4) : 'NULL', d ? i + 1 : 'NULL'])).join('');
+      tables.innerHTML = `<div style="display:flex; align-items:flex-start; gap:60px">${testScores}${top}</div>
+        <div class="tnote" style="margin:6px 0 2px">LEFT JOIN top_drivers USING (w) · is_alert = p_value ≤ ${state.alpha.toFixed(2)}</div>
+        <table class="tbl" style="width:880px"><caption>result</caption><tr><th>w</th><th>score</th><th>p_value</th><th>is_alert</th><th>cat</th><th>cell</th><th>driver_rank</th></tr>${resultRows}</table>`;
+      const scores = BASE.map((_, i) => minuteScore(i));
+      path.setAttribute('points', scores.map((v, i) => `${xs(i)},${Y(v)}`).join(' '));
+      const cut = cutoff(state.alpha);
+      const cy = Number.isFinite(cut) ? Y(cut) : 500;
+      animate(cutLine, { y1: cy, y2: cy }, 500);
+      put(cutText, { y: cy - 10 });
+      cutText.textContent = Number.isFinite(cut) ? `cutoff for α = ${state.alpha.toFixed(2)}` : 'no alert possible';
+      scores.forEach((v, i) => {
+        const on = isAlert(v, state.alpha);
+        const lead = drivers(testCounts(i), 1)[0];
+        animate(marks[i].dot, { cy: Y(v) }, 500);
+        animate(marks[i].ring, { cy: Y(v) }, 500);
+        put(marks[i].label, { y: Y(v) - 20 });
+        marks[i].ring.setAttribute('opacity', on ? 1 : 0);
+        marks[i].label.textContent = on && lead ? lead.name : '';
+        marks[i].label.style.fill = on && lead ? INK[lead.i] : '#e3e6e9';
+      });
+      animate(band, { x: xs(m) - 30 }, 450);
+      syncAlpha(); syncNew();
+    }
+    scene.enter = () => render(true);
+    scene.update = patch => render(Boolean(patch && ('minute' in patch || 'newSource' in patch)));
+  })();
+
+  // ---------- A property: volume cancels out ----------
+  (() => {
+    const scene = makeScene('A property of the score', 'A uniform change<br>in volume cancels out', `
+      <p class="lead">The score uses shares. Multiplying every count by the same factor leaves every share unchanged, so the score stays the same. Changing one source moves the score.</p>
+      <div class="ctl"><label><span>Every source × <span class="m">k</span></span><output data-out="k"></output></label><input type="range" min="-1" max="2" step="0.01" data-in="k" aria-label="Scale every source"></div>
+      <div class="ctl"><label><span>Source x only × <span class="m">m</span></span><output data-out="m"></output></label><input type="range" min="-2" max="2" step="0.01" data-in="m" aria-label="Scale source x"></div>
+      <div class="btns"><button class="btn" data-act="reset">Reset to minute 8</button></div>
+      <div class="eq"><span class="m">X</span> = <span data-out="X"></span></div>
+      <div class="readout" data-out="chi"></div>
+      <p class="small">Pearson's chi-square statistic equals <span class="m">N</span> · <span class="m">X</span>, so it grows with the window size. Pair RankShift with a volume monitor to catch changes in total traffic.</p>`, 'volume');
+    const g = scene.viz;
+    const CB = { base: 680, top: 270 };
+    const SB = { base: 680, top: 270, max: 0.6 };
+    const yS = v => SB.base - (v / SB.max) * (SB.base - SB.top);
+    const countsTitle = svg('text', { x: 650, y: 214, class: 'label' }, g);
+    const axisText = [0, 0.5, 1].map(f => {
+      svg('line', { x1: 650, x2: 1030, y1: CB.base - f * (CB.base - CB.top), y2: CB.base - f * (CB.base - CB.top), class: 'gridline' }, g);
+      return svg('text', { x: 640, y: CB.base - f * (CB.base - CB.top) + 5, 'text-anchor': 'end', class: 'tick' }, g);
+    });
+    const countBars = [0, 1, 2, 3].map(j => svg('rect', { x: 672 + j * 92, y: CB.base, width: 56, height: 0, fill: COLORS[j] }, g));
+    const countText = [0, 1, 2, 3].map(j => svg('text', { x: 700 + j * 92, y: CB.base - 10, 'text-anchor': 'middle', class: 'num', fill: INK[j] }, g));
+    svg('text', { x: 1110, y: 214, class: 'label', text: 'Shares p' }, g);
+    for (const v of [0, 0.2, 0.4, 0.6]) {
+      svg('line', { x1: 1110, x2: 1500, y1: yS(v), y2: yS(v), class: 'gridline' }, g);
+      svg('text', { x: 1100, y: yS(v) + 5, 'text-anchor': 'end', class: 'tick', text: `${Math.round(v * 100)}%` }, g);
+    }
+    const shareBars = [0, 1, 2, 3].map(j => svg('rect', { x: 1132 + j * 92, y: SB.base, width: 56, height: 0, fill: COLORS[j] }, g));
+    const shareText = [0, 1, 2, 3].map(j => svg('text', { x: 1160 + j * 92, y: SB.base - 10, 'text-anchor': 'middle', class: 'num', fill: INK[j] }, g));
+    [0, 1, 2, 3].forEach(j => {
+      svg('line', { x1: 1124 + j * 92, x2: 1196 + j * 92, y1: yS(Q[j]), y2: yS(Q[j]), stroke: BLUE, 'stroke-width': 2.5 }, g);
+      svg('text', { x: 700 + j * 92, y: CB.base + 30, 'text-anchor': 'middle', class: 'label', text: NAMES[j] }, g);
+      svg('text', { x: 1160 + j * 92, y: SB.base + 30, 'text-anchor': 'middle', class: 'label', text: NAMES[j] }, g);
+    });
+    svg('line', { x1: 1300, x2: 1330, y1: 245, y2: 245, stroke: BLUE, 'stroke-width': 2.5 }, g);
+    svg('text', { x: 1338, y: 250, class: 'tick', text: 'usual share q' }, g);
+    const inputK = scene.col.querySelector('[data-in="k"]');
+    const inputM = scene.col.querySelector('[data-in="m"]');
+    inputK.addEventListener('input', () => setState({ k: Number(inputK.value) }));
+    inputM.addEventListener('input', () => setState({ m: Number(inputM.value) }));
+    scene.col.querySelector('[data-act="reset"]').addEventListener('click', () => {
+      const k0 = state.k, m0 = state.m;
+      tweenValue(700, t => setState({ k: k0 * (1 - t), m: m0 * (1 - t) }));
+    });
+    const niceCeil = value => {
+      const base = 10 ** Math.floor(Math.log10(value));
+      for (const step of [1, 2, 5, 10]) if (step * base >= value - 1e-9) return step * base;
+      return 10 * base;
+    };
+    function draw() {
+      const k = 10 ** state.k, m = 2 ** state.m;
+      const counts = BASE[8].map((count, j) => count * k * (j === 3 ? m : 1));
+      const N = sum(counts), X = sparseScore(counts), p = shares(counts);
+      const ceiling = niceCeil(Math.max(...counts));
+      countsTitle.textContent = `Counts · N = ${fmtCount(N)} sign-ins`;
+      axisText.forEach((text, i) => { text.textContent = fmtCount([0, 0.5, 1][i] * ceiling); });
+      [0, 1, 2, 3].forEach(j => {
+        const h = (counts[j] / ceiling) * (CB.base - CB.top);
+        animate(countBars[j], { y: CB.base - h, height: h }, 450);
+        animate(countText[j], { y: CB.base - h - 10 }, 450);
+        countText[j].textContent = fmtCount(counts[j]);
+        animate(shareBars[j], { y: yS(p[j]), height: SB.base - yS(p[j]) }, 450);
+        animate(shareText[j], { y: yS(p[j]) - 10 }, 450);
+        shareText[j].textContent = pct(p[j]);
+      });
+      inputK.value = state.k;
+      inputM.value = state.m;
+      out(scene, 'k').textContent = `${k >= 10 ? k.toFixed(0) : k.toFixed(2)}×`;
+      out(scene, 'm').textContent = `${m.toFixed(2)}×`;
+      out(scene, 'X').innerHTML = `<b>${X.toFixed(3)}</b>`;
+      out(scene, 'chi').innerHTML = `N = <b>${fmtCount(N)}</b> sign-ins · chi-square N · X = <b>${fmtCount(N * X)}</b>`;
+    }
+    scene.enter = () => { countBars.concat(shareBars).forEach(rect => put(rect, { y: CB.base, height: 0 })); draw(); };
+    scene.update = draw;
+  })();
+
+  // Navigation.
+  const dotsBar = document.getElementById('dots');
+  const prev = document.getElementById('prev');
+  const next = document.getElementById('next');
+  scenes.forEach((_, i) => {
+    const button = html('button', { 'aria-label': `Scene ${i}` }, dotsBar);
+    button.addEventListener('click', () => go(i));
+  });
+  function go(index) {
+    const i = Math.max(0, Math.min(scenes.length - 1, index));
+    if (i === active) return;
+    if (active >= 0) { scenes[active].el.classList.remove('active'); scenes[active].clear(); scenes[active].leave(); }
+    active = i;
+    scenes[i].el.classList.add('active');
+    scenes[i].enter();
+    [...dotsBar.children].forEach((button, j) => button.classList.toggle('on', j === i));
+    prev.disabled = i === 0;
+    next.disabled = i === scenes.length - 1;
+    history.replaceState(null, '', `#${i}`);
+  }
+  prev.addEventListener('click', () => go(active - 1));
+  next.addEventListener('click', () => go(active + 1));
+  document.addEventListener('keydown', event => {
+    const onInput = document.activeElement && document.activeElement.tagName === 'INPUT';
+    if (event.key === 'PageDown' || (!onInput && event.key === 'ArrowRight')) { go(active + 1); event.preventDefault(); }
+    else if (event.key === 'PageUp' || (!onInput && event.key === 'ArrowLeft')) { go(active - 1); event.preventDefault(); }
+    else if (event.key === 'Home') go(0);
+    else if (event.key === 'End') go(scenes.length - 1);
+    else if (event.key === 'f' || event.key === 'F') {
+      if (document.fullscreenElement) document.exitFullscreen(); else document.documentElement.requestFullscreen();
+    }
+  });
+  function fit() { stage.style.transform = `scale(${Math.min(innerWidth / 1600, innerHeight / 900)})`; }
+  addEventListener('resize', fit);
+  fit();
+  const start = Number.parseInt(location.hash.slice(1), 10);
+  go(Number.isInteger(start) ? start : 0);
+
+  window.RankShiftExplainer = {
+    NAMES, HISTORY, Q, TAU, C, FLOOR, BASE, CALIBRATION, CAL_SCORES, CAL_KEYS, sceneIndex,
+    testCounts, cells, sparseScore, denseScore, drivers, pValue, cutoff, isAlert, scoreKey, minuteScore,
+    go, state, setState, sql: () => SQL, sqlText,
+  };
+})();
+</script>
+</body>
+</html>

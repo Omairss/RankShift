@@ -5,6 +5,12 @@ shares in a window with historical shares and ranks the categories whose
 shares increased. For example, it can detect a rare browser gaining share
 while the total request count stays flat.
 
+## Interactive explainer
+
+[docs/index.html](docs/index.html) runs the seven steps of the SQL query on the
+paper's failed sign-in example. GitHub Pages serves it at
+<https://omairss.github.io/RankShift/>.
+
 ## Run the benchmarks
 
 Use Python 3.10. From the repository root:
